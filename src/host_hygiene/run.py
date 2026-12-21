@@ -17,6 +17,7 @@ from host_hygiene import proof as _proof
 from host_hygiene.classes import (
     DEAD_SINCE_KEEP_SECONDS,
     EVENT_DEADLINE,
+    IN_PROGRESS,
     OWNER_KINDS,
     PASS_DEADLINE,
     AgeResidueClass,
@@ -58,6 +59,7 @@ NOTIFY_TIMEOUT_SECONDS = 120.0
 MEMORY_EVENT = "memory-pressure"
 OVER_LIMIT_DIR = "over-limit"
 SKIPPED_GATE = "skipped-gate"
+YIELDED = "yielded"
 
 
 def history_root(config: Config) -> Path:
@@ -92,6 +94,16 @@ class PassResult:
     def exit_code(self) -> int:
         return 1 if self.outcome == "failing" else 0
 
+    @property
+    def remaining(self) -> int:
+        """Work a cut left for the next run: the candidates a class did not reach, and one for
+        each class that stopped or never started without counting any."""
+        return sum(
+            max(1, int(row.get("deferred") or 0))
+            for row in self.classes
+            if row.get("status") == IN_PROGRESS
+        )
+
     def as_json(self) -> dict[str, Any]:
         return {
             "pass": self.pass_name,
@@ -101,6 +113,7 @@ class PassResult:
             "started": self.started,
             "ended": self.ended,
             "reason": self.reason,
+            "remaining": self.remaining,
             "classes": self.classes,
             "volumes": self.volumes,
             "visibility": self.visibility,
@@ -320,7 +333,7 @@ def load_cursor(config: Config, pass_name: str) -> Cursor:
 
 
 def _deferred(ctx: RunContext, report: ClassReport, remaining: int) -> None:
-    report.status = "deferred"
+    report.status = IN_PROGRESS
     report.deferred += remaining
 
 
@@ -348,8 +361,12 @@ def _path_class(
         matched = sorted(
             engine.candidates(ctx, targets=priority_targets), key=lambda c: str(c.path)
         )
-        _walk_paths(engine, ctx, report, apply, matched, None, memory)
-        if report.status == "deferred":
+        saved, ctx.checkpoint = ctx.checkpoint, None
+        try:
+            _walk_paths(engine, ctx, report, apply, matched, None, memory)
+        finally:
+            ctx.checkpoint = saved
+        if report.status == IN_PROGRESS:
             return after
     candidates = (
         engine.candidates(ctx, targets=targets)
@@ -383,6 +400,32 @@ def _walk_paths(
     if ctx.expired():
         _deferred(ctx, report, len(found_all))
         return after
+    package = ctx.config.package
+    unit = max(1, package.work_unit_candidates, package.veto_batch if package.delete_veto else 1)
+    for low in range(0, len(found_all), unit):
+        window = found_all[low : low + unit]
+        resume = _walk_window(engine, ctx, report, apply, window, after, memory)
+        if report.status == IN_PROGRESS:
+            report.deferred += len(found_all) - low - len(window)
+            return resume
+        after = str(window[-1].path)
+        if ctx.checkpoint is not None and low + unit < len(found_all):
+            ctx.checkpoint(after)
+    return None
+
+
+def _walk_window(
+    engine: AgeResidueClass | OwnerRootClass | QuarantinePurge,
+    ctx: RunContext,
+    report: ClassReport,
+    apply: bool,
+    found_all: list[Candidate],
+    after: str | None,
+    memory: OverLimitMemory | None,
+) -> str | None:
+    """Prove, then reclaim, one work unit of candidates. A unit reclaims before the next is
+    proved, so a slow host frees space from the first unit on and the caller checkpoints
+    between units."""
     ordered = [str(c.path) for c in found_all]
     done: set[str] = set()
     proved = []
@@ -1047,10 +1090,10 @@ def _pre_run(
         return "", ""
     budget = process.bounded_timeout(PRE_RUN_TIMEOUT_SECONDS, deadline)
     if budget is None:
-        return "deferred", "pre-run-not-started"
+        return IN_PROGRESS, "pre-run-not-started"
     result = process.run_command(config.package.pre_run, timeout=budget[0])
     if budget[1] and result.reason == "timeout":
-        return "deferred", f"pre-run-{EVENT_DEADLINE if event_bound else PASS_DEADLINE}"
+        return IN_PROGRESS, f"pre-run-{EVENT_DEADLINE if event_bound else PASS_DEADLINE}"
     if result.returncode == 0:
         return "", ""
     if result.returncode == HELD_EXIT:
@@ -1076,13 +1119,22 @@ def _hold_at(
     index: int,
     after: str | None,
     unstarted: list[str],
+    outcome: str = IN_PROGRESS,
 ) -> None:
     if result.outcome != "failing":
-        result.outcome = "partial-deferred"
+        result.outcome = outcome
+    save_cursor(config, pass_name, cursor, index, after)
+    for rest in unstarted:
+        result.classes.append({"class": rest, "status": IN_PROGRESS})
+
+
+def save_cursor(
+    config: Config, pass_name: str, cursor: Cursor, index: int, after: str | None
+) -> None:
+    """Persist where the next run of *pass_name* resumes, unless its cursor is unreadable or
+    frozen for this run."""
     if not cursor.problem and not cursor.frozen:
         state.write_json(cursor_path(config, pass_name), {"class_index": index, "after": after})
-    for rest in unstarted:
-        result.classes.append({"class": rest, "status": "deferred"})
 
 
 def _gate_defers_between(config: Config, result: PassResult) -> bool:
@@ -1125,7 +1177,7 @@ def _classes(
         cursor = dataclasses.replace(cursor, frozen=True)
         start, after = 0, None
         if result.outcome != "failing":
-            result.outcome, result.reason = "partial-deferred", f"yield-to-{yielded[0]}"
+            result.outcome, result.reason = YIELDED, f"yield-to-{yielded[0]}"
     skip = frozenset() if yielded is None else yielded[1]
     if result.targeted:
         names = [name for name in names if config.classes[name].kind in OWNER_KINDS]
@@ -1149,28 +1201,40 @@ def _classes(
             result.classes.append({"class": name, "status": "skipped-busy"})
             continue
         if index > start and _gate_defers_between(config, result):
-            _hold_at(config, pass_name, cursor, result, index, None, names[index:])
+            _hold_at(
+                config, pass_name, cursor, result, index, None, names[index:], "partial-deferred"
+            )
             return
         if ctx.dry_run:
             ahead = [n for n in names[index:] if n not in skip]
             sized = sum(config.classes[n].kind in PURGE_KINDS for n in ahead)
             ctx.size_walks = sized + purged
-        report, resume = _run_class(
-            name,
-            ctx,
-            after if index == start else None,
-            targets=targets if result.targeted else None,
-            priority_targets=targets if not result.targeted else None,
+        ctx.checkpoint = (
+            None
+            if result.targeted
+            else lambda resume, at=index: save_cursor(config, pass_name, cursor, at, resume)
         )
+        try:
+            report, resume = _run_class(
+                name,
+                ctx,
+                after if index == start else None,
+                targets=targets if result.targeted else None,
+                priority_targets=targets if not result.targeted else None,
+            )
+        finally:
+            ctx.checkpoint = None
         _record_class(result, report)
         if report.status == "skipped-busy" and result.outcome != "failing":
             result.outcome = "partial-deferred"
-        if report.status == "deferred":
+        if report.status == IN_PROGRESS:
             _hold_at(config, pass_name, cursor, result, index, resume, names[index + 1 :])
             return
         if ctx.expired() and index + 1 < len(names):
             _hold_at(config, pass_name, cursor, result, index + 1, None, names[index + 1 :])
             return
+        if not result.targeted:
+            save_cursor(config, pass_name, cursor, index + 1, None)
     if not cursor.problem and not cursor.frozen:
         state.write_json(cursor_path(config, pass_name), {})
 
@@ -1250,8 +1314,8 @@ def _purge_quarantine(
     if report.status == "failing":
         result.outcome = "failing"
         result.reason = result.reason or f"{report.name}:{report.reason}"
-    elif report.status == "deferred" and result.outcome != "failing":
-        result.outcome = "partial-deferred"
+    elif report.status == IN_PROGRESS and result.outcome != "failing":
+        result.outcome = IN_PROGRESS
 
 
 def _notify_over_budget(config: Config, ctx: RunContext, result: PassResult) -> None:
@@ -1280,7 +1344,7 @@ def _notify_over_budget(config: Config, ctx: RunContext, result: PassResult) -> 
 
 
 def _any_deferred(result: PassResult) -> bool:
-    return any(row.get("status") == "deferred" for row in result.classes)
+    return any(row.get("status") == IN_PROGRESS for row in result.classes)
 
 
 def _residency_unknown(result: PassResult) -> bool:
@@ -1296,9 +1360,9 @@ def _locked_pass(
     pass_name: str,
     result: PassResult,
     visibility: Visibility | None,
-    deadline: float,
+    deadline: float | None,
     event_bound: bool,
-    budget: float,
+    budget: float | None,
     yielded: tuple[str, frozenset[str]] | None = None,
     targets: frozenset[str] | None = None,
 ) -> PassResult:
@@ -1313,8 +1377,8 @@ def _locked_pass(
     if outcome == "failing":
         result.outcome, result.reason = outcome, reason
         return record(config, result)
-    if outcome == "deferred":
-        result.outcome, result.reason = "partial-deferred", reason
+    if outcome == IN_PROGRESS:
+        result.outcome, result.reason = IN_PROGRESS, reason
         result.event_deadline = event_bound
         return record(config, result)
     now = time.time()
@@ -1369,7 +1433,7 @@ def _running(config: Config, pass_name: str) -> str | None:
 
 
 def _yielded(config: Config, pass_name: str, result: PassResult, other: str) -> PassResult:
-    result.outcome, result.reason = "partial-deferred", f"yield-to-{other}"
+    result.outcome, result.reason = YIELDED, f"yield-to-{other}"
     result.classes = [
         {"class": name, "status": "skipped-busy"}
         for name in config.passes[pass_name].classes
@@ -1395,8 +1459,9 @@ def run_pass(
         raise KeyError(pass_name)
     norm_targets = frozenset(os.path.normcase(path) for path in targets or ())
     started = time.time()
-    budget = time.monotonic() + config.passes[pass_name].time_budget_seconds
-    deadline = budget if deadline is None else min(deadline, budget)
+    span = config.passes[pass_name].budget_span
+    budget = None if span is None else time.monotonic() + span
+    deadline = budget if deadline is None else deadline if budget is None else min(deadline, budget)
     with single_flight(_lock(config, pass_name), wait_seconds=LOCK_WAIT_SECONDS) as held:
         if not held:
             return record(

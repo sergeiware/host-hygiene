@@ -8,12 +8,12 @@ from pathlib import Path
 from typing import Any
 
 from host_hygiene import history, owner, state
-from host_hygiene.classes import chunk_progress_path
+from host_hygiene.classes import IN_PROGRESS, chunk_progress_path
 from host_hygiene.config import Config, PassConfig
 from host_hygiene.delete import QUARANTINE_DIR
-from host_hygiene.run import SKIPPED_GATE, read_gate
+from host_hygiene.run import SKIPPED_GATE, YIELDED, read_gate
 
-SUCCESS = frozenset({"completed", "partial-deferred"})
+SUCCESS = frozenset({"completed", "partial-deferred", YIELDED})
 FAILING_RUNS = 3
 STALE_FACTOR = 2
 ROOT_SIZE_FILE_LIMIT = 20000
@@ -45,13 +45,20 @@ def last_success(config: Config, name: str) -> float | None:
     return max(times, default=None)
 
 
+def resuming(config: Config, name: str) -> bool:
+    """Whether the pass's latest counted run stopped part-way and left a checkpoint, so the
+    next run continues it at once instead of waiting out every_seconds."""
+    records = [r for r in _records(config, name) if r.get("targeted") is not True]
+    return bool(records) and records[-1].get("outcome") == IN_PROGRESS
+
+
 def overdue(config: Config, item: PassConfig, now: float) -> bool:
     success = last_success(config, item.name)
-    return success is None or now - success >= item.every_seconds
+    return success is None or now - success >= item.every_seconds or resuming(config, item.name)
 
 
 def longest_run(config: Config, item: PassConfig) -> float:
-    return item.time_budget_seconds + config.package.unit_timeout_margin_seconds
+    return (item.budget_span or 0.0) + config.package.unit_timeout_margin_seconds
 
 
 def fresh_for_schedule(config: Config, item: PassConfig, now: float) -> bool:

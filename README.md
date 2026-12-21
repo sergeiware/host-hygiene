@@ -110,6 +110,25 @@ so the `refused` counts, are unchanged.
 
 Every command takes `--config PATH` and `--profile NAME`.
 
+
+## Work units, checkpoints and `in-progress` (0.2.28)
+
+A wall clock never decides that work is skipped. Candidates of a path class are proved and
+reclaimed in work units of `work_unit_candidates` (never fewer than `veto_batch`, so one veto
+call still judges a whole batch). After each unit the pass writes its cursor (`class_index` and
+the last path done) and after each class it writes the next class, so a pass that is killed, not
+only one that runs out of time, resumes after its last finished unit and reclaims from the
+first unit on a slow host.
+
+`event_budget_seconds = 0` and `time_budget_seconds = 0` mean no wall limit: the pass runs
+until its work is done and relies on the checkpoint if it is killed. A non-zero budget is only a
+slice length. A slice that runs out records the pass `in-progress` (never `deferred` or
+`partial-deferred`) with `remaining` work, and a pass whose latest run is `in-progress` is
+overdue at once, so the next drain, hook or timer resumes it without waiting out `every_seconds`.
+An `in-progress` run is not a success: `status` still reports `never` or `stale` if a pass
+never finishes. A pass that yields to a running `daily` pass records `yielded`; a gate defer
+keeps `partial-deferred`.
+
 ## Config schema
 
 The config is TOML. Paths may use `{tmp}` (the platform temp dir), `{home}`, `{state}` (the
@@ -124,7 +143,8 @@ session's events, so scans the same host temp dir as the scheduled pass.
 [package]
 apply = false               # false: plan only, never delete or signal
 state_dir = "auto"          # history, cursors, the event queue, the scheduler record
-event_budget_seconds = 120  # time for an event's passes after its grace wait; >= term_seconds + 30
+event_budget_seconds = 120  # time for an event's passes after its grace wait; >= term_seconds + 30; 0 = no limit
+work_unit_candidates = 200  # candidates proved and reclaimed per checkpointed work unit (at least veto_batch)
 delete_veto = []            # argv run with candidate paths on stdin; a printed path is kept
 veto_batch = 200            # paths per veto call, an integer >= 1; each batch is reclaimed first
 veto_timeout_seconds = 60   # a veto call past this keeps its batch as veto/unjudged; > 0
@@ -186,7 +206,7 @@ classes = ["session-scratch"]
 pre_run = true              # default true. Set false to skip [package] pre_run for this pass.
 every_seconds = 300
 on = ["session-end", "pressure"]
-time_budget_seconds = 300   # when it runs out the rest is deferred and resumed next run
+time_budget_seconds = 300   # when it runs out the pass is in-progress and resumes at its cursor; 0 = no limit
 # cpu_quota_percent = 250  # optional systemd per-pass CPU limit; omitted means no limit
 yield_to = []               # skip the yielding classes while any of these passes runs
 start_when_fresh = true     # false: install and deferred starts wait out every_seconds;

@@ -74,10 +74,10 @@ def test_given_a_tiny_budget_when_it_runs_out_then_the_rest_is_deferred_and_resu
 
     first = run_pass(config, "fast")
 
-    assert first.outcome == "partial-deferred"
+    assert first.outcome == "in-progress"
     assert [(c["status"], c.get("reason", "")) for c in first.classes] == [
-        ("deferred", "pass-deadline"),
-        ("deferred", ""),
+        ("in-progress", "pass-deadline"),
+        ("in-progress", ""),
     ]
     assert _runs(setup, "later") == 0
     assert cursor_path(config, "fast").exists()

@@ -64,8 +64,8 @@ def test_given_a_command_longer_than_the_budget_when_a_scheduled_pass_runs_then_
 
     report = value["classes"][0]
     assert took < BUDGET + MARGIN
-    assert (report["status"], report["reason"]) == ("deferred", "pass-deadline")
-    assert value["outcome"] == "partial-deferred"
+    assert (report["status"], report["reason"]) == ("in-progress", "pass-deadline")
+    assert value["outcome"] == "in-progress"
     assert value["event_deadline"] is False
 
 
@@ -97,5 +97,5 @@ def test_given_a_veto_longer_than_the_budget_when_a_scheduled_pass_runs_then_the
     report = value["classes"][0]
     assert took < BUDGET + MARGIN
     assert root.exists()
-    assert (report["status"], report["deferred"], report["reclaimed"]) == ("deferred", 1, 0)
+    assert (report["status"], report["deferred"], report["reclaimed"]) == ("in-progress", 1, 0)
     assert len((setup.tmp_path / "veto.log").read_text().splitlines()) == 1

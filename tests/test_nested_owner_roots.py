@@ -255,7 +255,7 @@ def test_given_the_pass_deadline_expires_during_the_nested_proof_then_the_dead_r
     report = _run(capsys, setup)
 
     assert top.exists()
-    assert report["status"] == "deferred"
+    assert report["status"] == "in-progress"
     assert report["deferred"] >= 1
     rows = [(d["action"], d["reason"]) for d in report["details"] if d["target"] == str(top)]
     assert rows == [("deferred", "pass-deadline")]

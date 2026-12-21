@@ -115,7 +115,7 @@ def test_given_the_first_root_overruns_the_budget_when_passes_run_then_it_has_a_
     one = _report(run_pass(setup.load(), "fast"), "scratch")
 
     assert _rows(one, first) == [("deferred", "manifest", "pass-deadline")]
-    assert one["status"] == "deferred"
+    assert one["status"] == "in-progress"
     assert one["deferred"] == 3
     assert all(path.exists() for path in rest)
 
@@ -170,7 +170,7 @@ def test_given_the_deadline_past_before_any_proof_when_a_pass_runs_then_it_defer
     result = run_pass(config, "fast", deadline=time.monotonic() - 1)
 
     report = _report(result, "scratch")
-    assert report["status"] == "deferred"
+    assert report["status"] == "in-progress"
     assert report.get("details", []) == []
     assert all(path.exists() for path in roots)
     assert state.read_json(cursor_path(config, "fast")).value == {

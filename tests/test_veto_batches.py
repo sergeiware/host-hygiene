@@ -324,7 +324,7 @@ def test_given_deadline_bounded_veto_times_out_before_clock_ticks_then_the_batch
     code, value = run(capsys, setup)
 
     assert code == 0
-    assert value["outcome"] == "partial-deferred"
+    assert value["outcome"] == "in-progress"
     assert report_of(value)["deferred"] == 4
     assert calls == 2
 
@@ -346,9 +346,9 @@ def test_given_the_deadline_passes_during_a_veto_call_when_applied_then_no_later
     calls = veto.calls()
     assert len(calls) == 2
     first, second = calls[0]["paths"], calls[1]["paths"]
-    assert value["outcome"] == "partial-deferred"
+    assert value["outcome"] == "in-progress"
     report = report_of(value)
-    assert report["status"] == "deferred"
+    assert report["status"] == "in-progress"
     assert report["deferred"] == 4
     assert report["reclaimed"] == 2
     assert left(setup) == sorted(set(names) - set(first))
@@ -521,7 +521,7 @@ def test_given_the_deadline_passes_during_a_budget_veto_call_then_deferred_bytes
     assert code == 0, value
     assert len(veto.calls()) == 2
     report = report_of(value)
-    assert report["status"] == "deferred"
+    assert report["status"] == "in-progress"
     assert report["deferred"] == 4
     assert report["reclaimed"] == 2
     assert report["budget"] == {

@@ -305,7 +305,7 @@ def test_given_a_gate_deferring_after_one_class_when_a_pass_runs_then_it_stops_a
     assert [row["class"] for row in result.classes] == ["scratch", "scratch-two"], (
         "neither the deferred class nor the quarantine purge walked"
     )
-    assert result.classes[1]["status"] == "deferred"
+    assert result.classes[1]["status"] == "in-progress"
     assert result.outcome == "partial-deferred"
     assert result.reason == "gate-between-classes:gate-exit-3"
     assert result.gate["defer"] is True
@@ -324,7 +324,7 @@ def test_given_a_clear_gate_when_a_two_class_pass_runs_then_both_classes_walk(se
 
     assert result.outcome == "completed"
     assert not root.exists()
-    assert all(row["status"] != "deferred" for row in result.classes)
+    assert all(row["status"] != "in-progress" for row in result.classes)
     assert count.read_text() == "2"
 
 
