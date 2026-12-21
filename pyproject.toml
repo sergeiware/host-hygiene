@@ -25,6 +25,9 @@ host-hygiene = "host_hygiene.cli:main"
 [project.entry-points.pytest11]
 host_hygiene = "host_hygiene.pytest_plugin"
 
+[project.entry-points."enno.modules"]
+host-hygiene = "host_hygiene.enno_module:get_manifest_path"
+
 [dependency-groups]
 dev = ["pytest>=8", "pytest-xdist>=3", "ruff>=0.8"]
 

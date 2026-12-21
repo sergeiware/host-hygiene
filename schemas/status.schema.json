@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sergeiware.dev/host-hygiene/schemas/status/v1.json",
+  "title": "host-hygiene status output",
+  "type": "object",
+  "required": ["name", "version", "api_version"],
+  "properties": {
+    "name": { "type": "string", "const": "host-hygiene" },
+    "version": { "type": "string", "minLength": 1 },
+    "api_version": { "type": "string", "const": "1.0.0" }
+  }
+}
