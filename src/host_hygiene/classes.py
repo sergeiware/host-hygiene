@@ -12,7 +12,7 @@ import re
 import sys
 import time
 from collections import Counter
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -141,6 +141,9 @@ def record_exit_targets(
     return ready, targets
 
 
+IN_PROGRESS = "in-progress"
+
+
 @dataclass
 class RunContext:
     config: Config
@@ -159,6 +162,7 @@ class RunContext:
     budget_deadline: float | None = None
     size_spent: float = 0.0
     size_walks: int = 1
+    checkpoint: Callable[[str | None], None] | None = None
 
     def expired(self) -> bool:
         return self.deadline is not None and time.monotonic() >= self.deadline
@@ -1615,7 +1619,7 @@ def _busy(klass: ClassConfig, stderr: str) -> bool:
 
 
 def _cut(report: ClassReport, ctx: RunContext) -> ClassReport:
-    report.status = "deferred"
+    report.status = IN_PROGRESS
     report.reason = ctx.cut_reason
     return report
 

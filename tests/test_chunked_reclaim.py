@@ -103,7 +103,7 @@ def test_given_slow_veto_batches_when_a_wide_root_is_chunked_then_each_pass_make
 
     assert first["reclaimed"] >= 1
     assert first["chunked"][0]["chunks_reclaimed"] >= 1
-    assert first["status"] == "deferred"
+    assert first["status"] == "in-progress"
     for _ in range(10):
         if not root.exists():
             break
@@ -300,10 +300,10 @@ def test_given_the_pass_deadline_mid_root_when_passes_repeat_then_each_resumes_u
 
     assert not root.exists()
     assert len(results) <= parts + 1
-    cut = [r for r in results if _report(r)["status"] == "deferred"]
+    cut = [r for r in results if _report(r)["status"] == "in-progress"]
     assert cut, [_report(r) for r in results]
     for result in cut:
-        assert result.outcome == "partial-deferred"
+        assert result.outcome == "in-progress"
         assert _report(result)["reclaimed"] >= 1
     targets = [row["target"] for r in results for row in _removed(_report(r))]
     assert len(targets) == len(set(targets))

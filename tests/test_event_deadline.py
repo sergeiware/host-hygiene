@@ -100,12 +100,10 @@ def test_given_an_install_pass_with_a_long_command_when_the_event_runs_then_it_s
 
     assert code == 0
     assert elapsed < BUDGET + MARGIN
-    assert value["passes"] == [
-        {"pass": "daily", "outcome": "partial-deferred", "trigger": "install"}
-    ]
+    assert value["passes"] == [{"pass": "daily", "outcome": "in-progress", "trigger": "install"}]
     [cut] = _records(setup, "daily")
     assert cut["event_deadline"] is True
-    assert _class(cut, "slow")["status"] == "deferred"
+    assert _class(cut, "slow")["status"] == "in-progress"
     started_line, *rest = _log(setup, "slow")
     assert rest == []
     assert not psutil.pid_exists(int(started_line.split()[1]))
@@ -215,8 +213,8 @@ def test_given_a_command_past_its_own_timeout_then_it_fails_and_an_event_cut_def
     assert [_class(r, "slow")["reason"] for r in scheduled] == ["timeout"] * 3
     assert _status(setup, capsys)["verdict"] == "failing"
     event = _records(setup, "fast")[-1]
-    assert (event["trigger"], event["outcome"]) == ("session-end", "partial-deferred")
-    assert _class(event, "slow")["status"] == "deferred"
+    assert (event["trigger"], event["outcome"]) == ("session-end", "in-progress")
+    assert _class(event, "slow")["status"] == "in-progress"
     assert event["event_deadline"] is True
 
 
@@ -236,11 +234,11 @@ def test_given_event_deadline_records_between_failing_runs_then_status_stays_fai
 
     outcomes = [(r["trigger"], r["outcome"]) for r in _records(setup, "fast")]
     assert outcomes == [
-        ("session-end", "partial-deferred"),
+        ("session-end", "in-progress"),
         ("manual", "failing"),
-        ("session-end", "partial-deferred"),
+        ("session-end", "in-progress"),
         ("manual", "failing"),
-        ("session-end", "partial-deferred"),
+        ("session-end", "in-progress"),
         ("manual", "failing"),
     ]
     assert _status(setup, capsys)["verdict"] == "failing"
@@ -327,9 +325,7 @@ def test_given_the_hook_backend_when_install_fires_then_no_hook_due_pass_runs_an
 
     assert code == 0
     assert elapsed < BUDGET + MARGIN
-    assert value["passes"] == [
-        {"pass": "daily", "outcome": "partial-deferred", "trigger": "install"}
-    ]
+    assert value["passes"] == [{"pass": "daily", "outcome": "in-progress", "trigger": "install"}]
     assert _log(setup, "weekly") == []
 
 
@@ -374,12 +370,12 @@ def test_given_a_deferred_pass_when_run_deferred_follows_a_scheduled_run_then_it
     assert code == 0
     assert elapsed < BUDGET + MARGIN
     assert value["deferred_ran"] == [
-        {"pass": "second", "outcome": "partial-deferred", "trigger": "deferred"}
+        {"pass": "second", "outcome": "in-progress", "trigger": "deferred"}
     ]
     cut = _records(setup, "second")[-1]
     assert cut["event_deadline"] is True
     assert (_class(cut, "slow")["status"], _class(cut, "slow")["reason"]) == (
-        "deferred",
+        "in-progress",
         "event-deadline",
     )
 
@@ -408,7 +404,7 @@ def test_given_a_slow_pre_run_cut_by_three_event_drains_then_status_is_not_faili
 
     records = _records(setup, "fast")
     assert [(r["outcome"], r["event_deadline"], r["classes"]) for r in records] == [
-        ("partial-deferred", True, [])
+        ("in-progress", True, [])
     ] * 3
     assert root.exists()
     assert not cursor_path(config, "fast").exists()
@@ -417,7 +413,7 @@ def test_given_a_slow_pre_run_cut_by_three_event_drains_then_status_is_not_faili
 
     unstarted = run.run_pass(config, "fast", deadline=time.monotonic() - 1, event_bound=True)
 
-    assert (unstarted.outcome, unstarted.reason) == ("partial-deferred", "pre-run-not-started")
+    assert (unstarted.outcome, unstarted.reason) == ("in-progress", "pre-run-not-started")
     assert unstarted.event_deadline is True
     assert root.exists()
 
@@ -483,8 +479,8 @@ def test_given_a_broker_killed_by_the_event_cap_then_the_class_is_deferred_and_n
 
     assert time.monotonic() - started - state_io.seconds < BUDGET + MARGIN
     row = _class(result.as_json(), "leftovers")
-    assert (row["status"], row["refused"], row["deferred"]) == ("deferred", {}, 1)
-    assert (result.outcome, result.event_deadline) == ("partial-deferred", True)
+    assert (row["status"], row["refused"], row["deferred"]) == ("in-progress", {}, 1)
+    assert (result.outcome, result.event_deadline) == ("in-progress", True)
     assert len(_log(setup, "broker")) == 1
     assert alive(leftover)
     assert json.loads(cursor_path(config, "fast").read_text())["class_index"] == 0
@@ -510,8 +506,8 @@ def test_given_no_time_left_for_the_broker_then_it_is_not_started_and_the_record
     result = _event_bound_pass(config)
 
     row = _class(result.as_json(), "leftovers")
-    assert (row["status"], row["deferred"]) == ("deferred", 1)
-    assert (result.outcome, result.event_deadline) == ("partial-deferred", True)
+    assert (row["status"], row["deferred"]) == ("in-progress", 1)
+    assert (result.outcome, result.event_deadline) == ("in-progress", True)
     assert _log(setup, "broker") == []
     assert alive(leftover)
     assert health.last_success(config, "fast") is None
@@ -558,9 +554,9 @@ def test_given_the_event_deadline_passes_between_classes_then_the_record_is_neut
     trigger.on_event("session-end", config=config, pid=os.getpid())
 
     [cut] = _records(setup, "fast")
-    assert (cut["outcome"], cut["event_deadline"]) == ("partial-deferred", True)
+    assert (cut["outcome"], cut["event_deadline"]) == ("in-progress", True)
     assert _class(cut, "quick")["status"] == "completed"
-    assert _class(cut, "scratch")["status"] == "deferred"
+    assert _class(cut, "scratch")["status"] == "in-progress"
     assert root.exists()
     assert json.loads(cursor_path(config, "fast").read_text())["class_index"] == 1
     assert health.last_success(config, "fast") is None

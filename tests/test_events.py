@@ -202,7 +202,7 @@ def test_given_an_os_error_in_one_event_pass_then_the_others_are_kept_and_the_re
     assert value["passes"] == [
         {"pass": "first", "outcome": "completed", "trigger": "session-end"},
         {"pass": "second", "outcome": "error", "trigger": "session-end", "reason": "EPERM"},
-        {"pass": "third", "outcome": "deferred", "trigger": "session-end"},
+        {"pass": "third", "outcome": "in-progress", "trigger": "session-end"},
     ]
     assert _runs(setup, "count") == 1
     config = setup.load()
@@ -265,10 +265,10 @@ def test_given_an_expired_event_budget_then_later_passes_are_deferred_and_run_ne
     result = trigger.on_event("session-end", config=config, pid=os.getpid())
 
     outcomes = {p["pass"]: p["outcome"] for p in result.passes}
-    assert outcomes == {"first": "partial-deferred", "second": "deferred"}
+    assert outcomes == {"first": "in-progress", "second": "in-progress"}
     assert _runs(setup, "later") == 0
     deferred = history.recent("pass-second", root=setup.state / "history").records
-    assert [r["outcome"] for r in deferred] == ["deferred"]
+    assert [r["outcome"] for r in deferred] == ["in-progress"]
 
     ran = trigger.run_deferred(config)
 

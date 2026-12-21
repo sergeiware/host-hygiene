@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import hashlib
 import json
+import math
 import os
 import re
 import time
@@ -13,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from host_hygiene import classes, health, state
+from host_hygiene.classes import IN_PROGRESS
 from host_hygiene.config import Config
 from host_hygiene.run import SKIPPED_GATE, PassResult, read_gate, record, run_pass
 from host_hygiene.state import single_flight
@@ -269,11 +271,11 @@ def _errname(error: OSError) -> str:
     return errno.errorcode.get(error.errno or 0, "io-error")
 
 
-def _defer(config: Config, name: str, kind: str, reason: str = "event-budget") -> None:
+def _defer(config: Config, name: str, kind: str, reason: str = "slice-elapsed") -> None:
     pending = read_deferred(config)
     if name not in pending:
         state.write_json(deferred_path(config), [*pending, name])
-    record(config, PassResult(name, "deferred", kind, False, time.time(), reason=reason))
+    record(config, PassResult(name, IN_PROGRESS, kind, False, time.time(), reason=reason))
 
 
 def _ran(config: Config, name: str) -> None:
@@ -307,7 +309,7 @@ def _run_due(
     config: Config,
     due: list[tuple[str, str]],
     ran: set[str],
-    deadline: float,
+    deadline: float | None,
     results: list,
     *,
     targets: frozenset[str] = frozenset(),
@@ -340,9 +342,9 @@ def _run_due(
                 {"pass": name, "outcome": SKIPPED_RECENT, "trigger": kind, "reason": reason}
             )
             continue
-        if time.monotonic() >= deadline:
+        if deadline is not None and time.monotonic() >= deadline:
             _defer(config, name, kind)
-            results.append({"pass": name, "outcome": "deferred", "trigger": kind})
+            results.append({"pass": name, "outcome": IN_PROGRESS, "trigger": kind})
             continue
         try:
             result = run_pass(
@@ -362,7 +364,7 @@ def _run_due(
                 if rest not in ran:
                     ran.add(rest)
                     _defer(config, rest, rest_kind, reason=f"drain-{reason}")
-                    results.append({"pass": rest, "outcome": "deferred", "trigger": rest_kind})
+                    results.append({"pass": rest, "outcome": IN_PROGRESS, "trigger": rest_kind})
             raise
         if not targeted_only and result.outcome not in ("skipped-busy", SKIPPED_GATE):
             _ran(config, name)
@@ -379,7 +381,7 @@ def _run_due(
 def drain(
     config: Config,
     *,
-    budget: float,
+    budget: float | None,
     now: float | None = None,
     results: list[dict[str, Any]] | None = None,
     wait: bool = True,
@@ -388,11 +390,12 @@ def drain(
     root = events_root(config)
     dirs = _dirs(root)
     results = [] if results is None else results
-    longest = min(_longest_grace(config), budget) if wait else 0.0
+    span = math.inf if budget is None else budget
+    longest = min(_longest_grace(config), span) if wait else 0.0
     started = time.monotonic()
-    ceiling = started + longest + budget
+    ceiling = started + longest + span
     waited = 0.0
-    deadline = started + budget
+    deadline = started + span
     rounds = 0
     status = "worker-busy"
     while True:
@@ -407,7 +410,7 @@ def drain(
                 if not items:
                     break
                 waited += _wait_for_grace(items, allowance)
-                deadline = min(started + waited + budget, ceiling)
+                deadline = min(started + waited + span, ceiling)
                 kinds = {item["kind"] for item in items if isinstance(item.get("kind"), str)}
                 # A scheduled pass cannot stand in for a pressure event: it may be
                 # busy or held by pre_run, which pressure deliberately bypasses.
@@ -421,7 +424,9 @@ def drain(
                 due = _due(config, kinds, ran, time.time() if now is None else now)
                 targets = frozenset(path for item in items for path in _targets(item))
                 target_args = {"targets": targets} if targets else {}
-                if _run_due(config, due, ran, deadline, results, **target_args):
+                if _run_due(
+                    config, due, ran, None if budget is None else deadline, results, **target_args
+                ):
                     return status, results
         if rounds >= MAX_CLAIM_ROUNDS or time.monotonic() >= deadline:
             return status, results
@@ -431,7 +436,7 @@ def drain(
 
 def drain_ready(config: Config, *, skip: str | None = None) -> dict[str, Any]:
     passes: list[dict[str, Any]] = []
-    budget = config.package.event_budget_seconds
+    budget = config.package.event_span
     try:
         status, _ = drain(config, budget=budget, results=passes, wait=False, skip=skip)
     except OSError as error:
@@ -444,7 +449,8 @@ def run_deferred(config: Config, *, skip: str | None = None) -> list[dict[str, A
     names = [n for n in read_deferred(config) if n in config.passes and n != skip]
     if skip is not None:
         _ran(config, skip)
-    deadline = time.monotonic() + config.package.event_budget_seconds
+    span = config.package.event_span
+    deadline = None if span is None else time.monotonic() + span
     _run_due(config, [(n, DEFERRED) for n in names], set(), deadline, results)
     return results
 
@@ -478,7 +484,7 @@ def on_event(
     if gated or not result.acknowledged:
         return result
     try:
-        budget = config.package.event_budget_seconds
+        budget = config.package.event_span
         state, result.passes = drain(config, budget=budget, now=now, results=result.passes)
     except OSError as error:
         result.status = "partial"

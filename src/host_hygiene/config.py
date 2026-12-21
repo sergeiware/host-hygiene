@@ -51,6 +51,7 @@ DEFAULT_VETO_BATCH = 200
 DEFAULT_VETO_TIMEOUT_SECONDS = 60.0
 DEFAULT_UNIT_TIMEOUT_MARGIN_SECONDS = 60.0
 DEFAULT_DRY_RUN_SIZE_SECONDS = 30.0
+DEFAULT_WORK_UNIT_CANDIDATES = 200
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 EVENT = re.compile(r"[a-z][a-z0-9-]{0,31}")
 PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
@@ -91,6 +92,7 @@ PACKAGE_KEYS = {
     "over_budget_notify",
     "unit_timeout_margin_seconds",
     "dry_run_size_seconds",
+    "work_unit_candidates",
 }
 VOLUME_KEYS = {"name", "path"}
 ROOT_KEYS = {"name", "path"}
@@ -211,6 +213,12 @@ class PackageConfig:
     veto_timeout_seconds: float = DEFAULT_VETO_TIMEOUT_SECONDS
     unit_timeout_margin_seconds: float = DEFAULT_UNIT_TIMEOUT_MARGIN_SECONDS
     dry_run_size_seconds: float = DEFAULT_DRY_RUN_SIZE_SECONDS
+    work_unit_candidates: int = DEFAULT_WORK_UNIT_CANDIDATES
+
+    @property
+    def event_span(self) -> float | None:
+        """Seconds one event drain may run, or None (no wall limit) when it is 0."""
+        return self.event_budget_seconds or None
 
 
 @dataclass(frozen=True)
@@ -308,6 +316,11 @@ class PassConfig:
     cpu_quota_percent: int | None = None
     pre_run: bool = True
 
+    @property
+    def budget_span(self) -> float | None:
+        """Seconds one run of the pass may take, or None (no wall limit) when it is 0."""
+        return self.time_budget_seconds or None
+
 
 @dataclass(frozen=True)
 class Config:
@@ -348,6 +361,7 @@ class Config:
             "veto_timeout_seconds": self.package.veto_timeout_seconds,
             "unit_timeout_margin_seconds": self.package.unit_timeout_margin_seconds,
             "dry_run_size_seconds": self.package.dry_run_size_seconds,
+            "work_unit_candidates": self.package.work_unit_candidates,
             "roots": {name: str(item.path) for name, item in self.roots.items()},
             "volumes": {item.name: str(item.path) for item in self.volumes},
             "pressure": dataclasses.asdict(self.pressure),
@@ -620,9 +634,13 @@ def _package(
     else:
         state_dir = Path(expand(state, "[package] state_dir")).expanduser()
     budget = table.get("event_budget_seconds", DEFAULT_EVENT_BUDGET_SECONDS)
-    if not _number(budget) or budget <= 0:
-        check.add("[package] event_budget_seconds must be a positive number")
+    if not _number(budget) or budget < 0:
+        check.add("[package] event_budget_seconds must be a non-negative number (0 = no limit)")
         budget = DEFAULT_EVENT_BUDGET_SECONDS
+    unit = table.get("work_unit_candidates", DEFAULT_WORK_UNIT_CANDIDATES)
+    if isinstance(unit, bool) or not isinstance(unit, int) or unit <= 0:
+        check.add("[package] work_unit_candidates must be a positive integer")
+        unit = DEFAULT_WORK_UNIT_CANDIDATES
     lists = {}
     limit = table.get("manifest_limit", DEFAULT_MANIFEST_LIMIT)
     if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
@@ -695,6 +713,7 @@ def _package(
         veto_timeout_seconds=float(veto_timeout),
         unit_timeout_margin_seconds=float(margin),
         dry_run_size_seconds=float(sizing),
+        work_unit_candidates=unit,
         privileged_residency_read=privileged,
         residency_unreadable_allow=_allow_entries(
             table.get("residency_unreadable_allow", []),
@@ -983,7 +1002,7 @@ def _pass(check: _Checker, raw: dict[str, Any], classes: list[str]) -> PassConfi
     if not _strings(events) or not all(EVENT.fullmatch(e) for e in events):
         check.add(f"{where}: on must list event kind names")
         events = []
-    budget = _seconds(check, raw, "time_budget_seconds", 300.0, where, zero=False)
+    budget = _seconds(check, raw, "time_budget_seconds", 300.0, where, zero=True)
     yields = raw.get("yield_to", [])
     if not _strings(yields):
         check.add(f"{where}: yield_to must list pass names")
@@ -1089,7 +1108,11 @@ def parse(document: dict[str, Any], *, source: Path | None, profile: str | None)
         for name in evented
         if name in classes and classes[name].kind == "owner-process"
     ]
-    if terms and package.event_budget_seconds < max(terms) + TERM_MARGIN_SECONDS:
+    if (
+        terms
+        and package.event_budget_seconds
+        and (package.event_budget_seconds < max(terms) + TERM_MARGIN_SECONDS)
+    ):
         floor = max(terms) + TERM_MARGIN_SECONDS
         check.add(
             f"[package] event_budget_seconds ({package.event_budget_seconds:g}) must be at least "

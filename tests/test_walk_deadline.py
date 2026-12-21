@@ -131,8 +131,8 @@ def test_given_slow_reads_when_the_nested_owner_scan_runs_then_the_pass_ends_by_
     value, took = _run(capsys, setup)
 
     assert took < BUDGET_SECONDS + SLACK_SECONDS
-    assert value["outcome"] == "partial-deferred"
-    assert value["classes"][0]["status"] == "deferred"
+    assert value["outcome"] == "in-progress"
+    assert value["classes"][0]["status"] == "in-progress"
     assert top.exists()
 
 
@@ -165,8 +165,8 @@ def test_given_slow_reads_when_an_age_proof_walks_a_tree_then_it_is_deferred_by_
 
     report = value["classes"][0]
     assert took < BUDGET_SECONDS + SLACK_SECONDS
-    assert value["outcome"] == "partial-deferred"
-    assert report["status"] == "deferred"
+    assert value["outcome"] == "in-progress"
+    assert report["status"] == "in-progress"
     assert report["deferred"] == 1
     assert report["refused"] == {}
     assert job.exists()
@@ -202,7 +202,7 @@ def test_given_slow_stats_in_one_wide_directory_when_an_age_proof_runs_then_it_i
 
     report = value["classes"][0]
     assert took < BUDGET_SECONDS + SLACK_SECONDS
-    assert (report["status"], report["deferred"], report["refused"]) == ("deferred", 1, {})
+    assert (report["status"], report["deferred"], report["refused"]) == ("in-progress", 1, {})
     assert job.exists()
 
 
@@ -236,7 +236,7 @@ def test_given_a_slowly_listed_wide_directory_when_an_age_proof_runs_then_it_is_
 
     report = value["classes"][0]
     assert took < BUDGET_SECONDS + SLACK_SECONDS
-    assert (report["status"], report["deferred"], report["refused"]) == ("deferred", 1, {})
+    assert (report["status"], report["deferred"], report["refused"]) == ("in-progress", 1, {})
     assert job.exists()
 
 

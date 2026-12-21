@@ -317,7 +317,7 @@ def test_given_the_pass_deadline_expires_during_the_purge_proof_then_the_leftove
 
     report = _purge_report(result)
     assert report["refused"] == {}
-    assert (report["status"], report["deferred"]) == ("deferred", 1)
+    assert (report["status"], report["deferred"]) == ("in-progress", 1)
     assert moved.exists()
 
 

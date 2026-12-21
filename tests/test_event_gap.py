@@ -241,7 +241,7 @@ def test_overdue_exit_event_gives_target_the_chunk_budget_first(setup, children,
     code, value = cli_json(capsys, "event", "agent-end", "--path", str(target), *config)
 
     assert code == 0
-    assert value["passes"][0]["outcome"] == "partial-deferred"
+    assert value["passes"][0]["outcome"] == "in-progress"
     assert not list(target.glob("z-*"))
     assert len(list(other.glob("b-*"))) == 3
     assert json.loads(cursor.read_text()) == parked

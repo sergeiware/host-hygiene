@@ -392,7 +392,7 @@ def test_given_an_install_event_that_names_no_owner_then_it_gets_the_budget_alon
         deadlines.append(deadline)
         return run_due(config, due, ran, deadline, results)
 
-    def observe_defer(config, name, kind, reason="event-budget"):
+    def observe_defer(config, name, kind, reason="slice-elapsed"):
         deferred_at.append(time.monotonic())
         return defer(config, name, kind, reason)
 
@@ -411,14 +411,9 @@ def test_given_an_install_event_that_names_no_owner_then_it_gets_the_budget_alon
     outcomes = [p["outcome"] for p in value["passes"]]
     assert len(outcomes) == INSTALL_PASSES
     done = outcomes.count("completed")
-    cut = outcomes.count("partial-deferred")
-    assert done >= 1 and cut <= 1
-    assert "deferred" in outcomes
-    assert outcomes == (
-        ["completed"] * done
-        + ["partial-deferred"] * cut
-        + ["deferred"] * (INSTALL_PASSES - done - cut)
-    )
+    assert done >= 1
+    assert outcomes == ["completed"] * done + ["in-progress"] * (INSTALL_PASSES - done)
+    assert deferred_at
     assert len(deadlines) == 1
     assert grace_waits == [0.0]
     assert deferred_at and all(when >= deadlines[0] for when in deferred_at)

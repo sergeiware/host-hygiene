@@ -152,7 +152,7 @@ def test_given_the_daily_pass_running_when_the_fast_pass_starts_then_owner_roots
         assert held
         value = _run(capsys, setup, "fast")
 
-    assert (value["outcome"], value["reason"]) == ("partial-deferred", "yield-to-daily")
+    assert (value["outcome"], value["reason"]) == ("yielded", "yield-to-daily")
     assert value["classes"][0]["class"] == "scratch"
     assert value["classes"][0]["reclaimed"] == 2
     assert value["classes"][1] == {"class": "residue", "status": "skipped-busy"}
@@ -189,7 +189,7 @@ def test_given_an_owner_root_class_set_to_yield_when_daily_runs_then_the_fast_pa
         assert held
         value = _run(capsys, setup, "fast")
 
-    assert (value["outcome"], value["reason"]) == ("partial-deferred", "yield-to-daily")
+    assert (value["outcome"], value["reason"]) == ("yielded", "yield-to-daily")
     assert value["classes"] == [
         {"class": "scratch", "status": "skipped-busy"},
         {"class": "residue", "status": "skipped-busy"},
