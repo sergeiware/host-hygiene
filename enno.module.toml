@@ -1,0 +1,32 @@
+schema_version = "1.0"
+name = "host-hygiene"
+version = "0.2.28"
+description = "Proof-gated cleanup of temp, scratch, test and cache residue on Linux, macOS and Windows"
+owned_packages = ["host_hygiene"]
+
+[interfaces.cli]
+command = "host-hygiene"
+verbs = ["run", "event", "scratch-root", "health", "status"]
+supports_json = true
+
+[interfaces.cli.exit_codes]
+0 = "ok"
+2 = "usage_error"
+3 = "unavailable"
+
+[interfaces.mcp]
+enabled = false
+transport = "none"
+tools = []
+
+[interfaces.api]
+kind = "python-protocol"
+api_version = "1.0.0"
+entrypoint = "host_hygiene.enno_module:get_api"
+
+[interfaces.schemas]
+schema_dialect = "https://json-schema.org/draft/2020-12/schema"
+event_envelope = "cloudevents-1.0"
+
+[interfaces.schemas.outputs]
+status = "schemas/status.schema.json"
