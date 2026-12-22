@@ -166,6 +166,11 @@ path = "{tmp}"
 
 [pressure]                  # percent used, per volume
 trim_pct = 70               # optional, below warn_pct: the trim tier, see The trim tier
+# trim_free_gib = 45        # optional absolute lines, see Absolute free-space tiers
+# warn_free_gib = 30
+# act_free_gib = 15
+# critical_free_gib = 5
+# exit_margin_free_gib = 2
 warn_pct = 80
 act_pct = 90
 critical_pct = 95
@@ -220,7 +225,7 @@ remove_classes = []
 remove_passes = []
 
 [profile.example-host.pressure]
-trim_pct = 60               # an overlay may set trim_pct, and no other [pressure] key
+trim_pct = 60               # an overlay may set trim_pct and the *_free_gib keys, no other [pressure] key
 
 [profile.example-host.memory]
 swap_max_pct = 30           # an overlay may set any [memory] key
@@ -389,7 +394,7 @@ Class kinds:
   `target` (new in 0.2.0) is `act`, the default and the behaviour above, or `trim`: the class
   then runs while its volume is at or above `trim_pct`, with `{shortfall_bytes}` measured down
   to the trim exit, and records `skipped-not-needed` below `trim_pct`. `config check` refuses
-  `target = "trim"` without a `volume` key or without `[pressure] trim_pct`.
+  `target = "trim"` without a `volume` key or without `[pressure] trim_pct` or `trim_free_gib`.
 - `command` runs an external cleaner that prints a JSON result:
   `{"reclaimed": N, "bytes_freed": N, "refused": N, "errors": []}`.
 
@@ -403,6 +408,23 @@ before it nears its alert line. A volume reading at or above `trim_pct` and belo
 in the `trim` tier; the pass record names it and its trim exit as `trim_exit_pct`, which is
 `trim_pct` minus `exit_margin_pct`. Without `trim_pct` there is no trim tier. `config check`
 refuses a `trim_pct` at or above `warn_pct`.
+
+### Absolute free-space tiers
+
+Percent tiers cannot work on a volume whose fixed baseline sits near them: a 128 GB disk with
+66.4% held by the OS and apps never falls under a trim exit of 65, so trim never ends. Set
+`trim_free_gib`, `warn_free_gib`, `act_free_gib` and `critical_free_gib` (any subset) and a tier
+is entered once the volume's free space is at or under that many GiB. They must descend
+(`trim_free_gib` above `warn_free_gib` above `act_free_gib` above `critical_free_gib`) and are
+read on the bytes dimension only. Each tier is left only when its free-GiB exit is cleared:
+the enter value plus `exit_margin_free_gib` (default 2). The trim loop stops at the trim exit
+and the pass record names it as `trim_exit_free_gib`.
+
+When a tier has both a percent and a free-GiB line, the volume enters it at whichever is
+reached first and leaves it only once both are cleared. To rely on the free-GiB lines alone on
+a volume, set the percent lines high (for example 97, 98 and 99). A volume too small for its
+free-GiB lines to order correctly keeps the percent tiers. A profile overlay may set any of
+these keys, so a host profile carries its own lines.
 
 A root belongs to the first `[[volume]]` whose reading is on the root's device (`st_dev`).
 When a pass starts with that volume at or above `trim_pct` (any tier from `trim` up), an

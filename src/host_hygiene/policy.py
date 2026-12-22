@@ -210,14 +210,26 @@ def _step(previous: DimensionState | None, value: float, band: Band, now: float)
 
 
 def classify(
-    reading: Reading, band: Band, previous: VolumeTierState | None, now: float
+    reading: Reading,
+    band: Band,
+    previous: VolumeTierState | None,
+    now: float,
+    bytes_band: Band | None = None,
 ) -> VolumeTierState:
     if reading.status != "ok":
         unknown = {name: DimensionState(Tier.UNKNOWN, None) for name in DIMENSIONS}
         return VolumeTierState(Tier.UNKNOWN, unknown, {})
     values, skipped = _values(reading)
     before = {} if previous is None else previous.dimensions
-    states = {name: _step(before.get(name), value, band, now) for name, value in values.items()}
+    states = {
+        name: _step(
+            before.get(name),
+            value,
+            bytes_band if name == "bytes" and bytes_band is not None else band,
+            now,
+        )
+        for name, value in values.items()
+    }
     for name, why in skipped.items():
         held = before.get(name)
         if why == "unreadable" and held is not None and held.tier is not Tier.UNKNOWN:

@@ -17,7 +17,7 @@ from typing import Any
 
 import platformdirs
 
-from host_hygiene import owner
+from host_hygiene import measure, owner, policy
 from host_hygiene.policy import Band, band_from_pressure
 from host_hygiene.proof import DEFAULT_MANIFEST_LIMIT, AllowEntry
 
@@ -40,6 +40,8 @@ BUILTIN_EVENTS = (
 )
 MIN_AGE_FLOOR_SECONDS = 600
 DEFAULT_QUARANTINE_GRACE_SECONDS = 86400.0
+GIB = 1024**3
+DEFAULT_EXIT_MARGIN_FREE_GIB = 2.0
 DEFAULT_EVENT_BUDGET_SECONDS = 120.0
 TERM_MARGIN_SECONDS = 30.0
 DEFAULT_LIVE_BUDGET_SCAN_SECONDS = 20.0
@@ -103,6 +105,11 @@ PRESSURE_KEYS = {
     "critical_pct",
     "exit_margin_pct",
     "time_to_full_minutes",
+    "trim_free_gib",
+    "warn_free_gib",
+    "act_free_gib",
+    "critical_free_gib",
+    "exit_margin_free_gib",
 }
 PASS_KEYS = {
     "name",
@@ -183,7 +190,14 @@ PROFILE_KEYS = {
 }
 PROOF_KEYS = {"kind", "require"}
 TARGETS = ("act", "trim")
-OVERLAY_PRESSURE_KEYS = {"trim_pct"}
+OVERLAY_PRESSURE_KEYS = {
+    "trim_pct",
+    "trim_free_gib",
+    "warn_free_gib",
+    "act_free_gib",
+    "critical_free_gib",
+    "exit_margin_free_gib",
+}
 REPLACED_KEYS = {"nested": "; nested is replaced by nested_depth, an integer of 0 or more"}
 
 
@@ -227,6 +241,10 @@ class Location:
     path: Path
 
 
+def _used_pct_at_free(total: int, free_gib: float) -> float:
+    return max(0.0, min(100.0, 100.0 * (1.0 - free_gib * GIB / total)))
+
+
 @dataclass(frozen=True)
 class Pressure:
     warn_pct: float = 80.0
@@ -235,9 +253,15 @@ class Pressure:
     exit_margin_pct: float = 5.0
     time_to_full_minutes: float = 120.0
     trim_pct: float | None = None
+    trim_free_gib: float | None = None
+    warn_free_gib: float | None = None
+    act_free_gib: float | None = None
+    critical_free_gib: float | None = None
+    exit_margin_free_gib: float = DEFAULT_EXIT_MARGIN_FREE_GIB
 
     @property
     def band(self) -> Band:
+        self._check_absolute()
         return band_from_pressure(
             warn_pct=self.warn_pct,
             act_pct=self.act_pct,
@@ -249,6 +273,118 @@ class Pressure:
     @property
     def trim_exit_pct(self) -> float | None:
         return None if self.trim_pct is None else self.trim_pct - self.exit_margin_pct
+
+    @property
+    def trim_exit_free_gib(self) -> float | None:
+        if self.trim_free_gib is None:
+            return None
+        return self.trim_free_gib + self.exit_margin_free_gib
+
+    @property
+    def trim_enabled(self) -> bool:
+        return self.trim_pct is not None or self.trim_free_gib is not None
+
+    def _check_absolute(self) -> None:
+        tiers = [
+            (name, value)
+            for name, value in (
+                ("trim_free_gib", self.trim_free_gib),
+                ("warn_free_gib", self.warn_free_gib),
+                ("act_free_gib", self.act_free_gib),
+                ("critical_free_gib", self.critical_free_gib),
+            )
+            if value is not None
+        ]
+        for name, value in tiers:
+            if not math.isfinite(value) or value < 0:
+                raise ValueError(f"{name} must be a finite number of GiB, zero or more")
+        if not math.isfinite(self.exit_margin_free_gib) or self.exit_margin_free_gib <= 0:
+            raise ValueError("exit_margin_free_gib must be a finite number of GiB above zero")
+        for (upper, high), (lower, low) in zip(tiers, tiers[1:], strict=False):
+            if not high > low:
+                raise ValueError(
+                    f"{upper} must be above {lower}: a tier is entered as free space falls"
+                )
+
+    def bytes_band(self, reading: measure.Reading) -> Band:
+        """The bytes-dimension band for one volume: each configured tier is entered at the
+        earlier of its percent line and its absolute free-GiB line, and left only once both
+        lines are cleared. A volume too small for the absolute lines keeps the percent band."""
+        total = reading.bytes_used + reading.bytes_avail
+        if total <= 0 or not self._has_absolute:
+            return self.band
+        self._check_absolute()
+
+        def line(percent: float | None, free_gib: float | None, exit_gib: float | None = None):
+            options = [] if percent is None else [percent]
+            if free_gib is not None:
+                options.append(_used_pct_at_free(total, free_gib if exit_gib is None else exit_gib))
+            return min(options) if options else None
+
+        margin = self.exit_margin_free_gib
+        try:
+            return Band(
+                line(self.warn_pct, self.warn_free_gib),
+                line(self.act_pct, self.act_free_gib),
+                line(self.critical_pct, self.critical_free_gib),
+                line(
+                    self.act_pct - self.exit_margin_pct,
+                    self.act_free_gib,
+                    None if self.act_free_gib is None else self.act_free_gib + margin,
+                ),
+                line(
+                    self.critical_pct - self.exit_margin_pct,
+                    self.critical_free_gib,
+                    None if self.critical_free_gib is None else self.critical_free_gib + margin,
+                ),
+                trim=line(self.trim_pct, self.trim_free_gib),
+            )
+        except ValueError:
+            return self.band
+
+    @property
+    def _has_absolute(self) -> bool:
+        return any(
+            value is not None
+            for value in (
+                self.trim_free_gib,
+                self.warn_free_gib,
+                self.act_free_gib,
+                self.critical_free_gib,
+            )
+        )
+
+    def trim_entered(self, reading: measure.Reading) -> bool | None:
+        """Whether the volume is at or past the trim line, or None when it cannot be read."""
+        value = policy.used_pct(reading)
+        if value is None:
+            return None
+        if self.trim_pct is not None and value >= self.trim_pct:
+            return True
+        free = self.trim_free_gib
+        return free is not None and reading.bytes_avail <= free * GIB
+
+    def trim_exited(self, reading: measure.Reading) -> bool:
+        """Whether trimming may stop: below the percent exit and above the free-GiB exit."""
+        value = policy.used_pct(reading)
+        if value is None:
+            return True
+        exit_pct = self.trim_exit_pct
+        if exit_pct is not None and value >= exit_pct:
+            return False
+        exit_gib = self.trim_exit_free_gib
+        return exit_gib is None or reading.bytes_avail >= exit_gib * GIB
+
+    def trim_shortfall(self, reading: measure.Reading) -> int:
+        """Bytes to free to leave the trim tier by every configured line."""
+        total = reading.bytes_used + reading.bytes_avail
+        need = 0
+        if self.trim_exit_pct is not None:
+            need = max(need, math.ceil(reading.bytes_used - self.trim_exit_pct / 100.0 * total))
+        exit_gib = self.trim_exit_free_gib
+        if exit_gib is not None:
+            need = max(need, math.ceil(exit_gib * GIB - reading.bytes_avail))
+        return max(0, need)
 
 
 @dataclass(frozen=True)
@@ -1079,10 +1215,13 @@ def parse(document: dict[str, Any], *, source: Path | None, profile: str | None)
         if klass.name in classes:
             check.add(f"[[class]]: duplicate name {klass.name!r}")
         classes[klass.name] = klass
-    if pressure.trim_pct is None:
+    if not pressure.trim_enabled:
         for klass in classes.values():
             if klass.target == "trim":
-                check.add(f'[[class]] {klass.name!r}: target = "trim" needs [pressure] trim_pct')
+                check.add(
+                    f'[[class]] {klass.name!r}: target = "trim" needs [pressure] trim_pct '
+                    "or trim_free_gib"
+                )
     passes: dict[str, PassConfig] = {}
     for raw in check.tables(document.get("pass"), "[[pass]]"):
         item = _pass(check, raw, list(classes))
