@@ -181,11 +181,13 @@ def _gate_fields(stdout: str) -> dict[str, str]:
 def _storage_critical(config: Config, now: float) -> bool:
     previous = _load_pressure_state(config)
     for volume in config.volumes:
+        reading = measure.read(volume.path)
         tier = policy.classify(
-            measure.read(volume.path),
+            reading,
             config.pressure.band,
             policy.VolumeTierState.from_json(previous.get(volume.name)),
             now,
+            config.pressure.bytes_band(reading),
         )
         if tier.tier is policy.Tier.CRITICAL:
             return True
@@ -262,8 +264,14 @@ def _measure(config: Config, now: float) -> Measured:
     measured_pressure = False
     previous = _load_pressure_state(config)
     state = {}
-    exit_pct = config.pressure.trim_exit_pct
-    trim_exit = {} if exit_pct is None else {"trim_exit_pct": exit_pct}
+    trim_exit = {
+        key: value
+        for key, value in (
+            ("trim_exit_pct", config.pressure.trim_exit_pct),
+            ("trim_exit_free_gib", config.pressure.trim_exit_free_gib),
+        )
+        if value is not None
+    }
     for volume in config.volumes:
         reading = measure.read(volume.path)
         readings[volume.name] = reading
@@ -272,6 +280,7 @@ def _measure(config: Config, now: float) -> Measured:
             config.pressure.band,
             policy.VolumeTierState.from_json(previous.get(volume.name)),
             now,
+            config.pressure.bytes_band(reading),
         )
         state[volume.name] = tier.as_json()
         samples = _samples(config, reading.path, now)
@@ -826,9 +835,8 @@ class _TrimStop:
             reading = self.ctx.reread(volume)
         else:
             reading = self.ctx.reading(volume)
-        value = policy.used_pct(reading)
-        exit_pct = self.ctx.config.pressure.trim_exit_pct
-        if value is None or exit_pct is None or value < exit_pct:
+        pressure = self.ctx.config.pressure
+        if not pressure.trim_enabled or pressure.trim_exited(reading):
             self.stopped.add(volume)
             return True
         return False

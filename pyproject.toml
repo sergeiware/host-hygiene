@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "host-hygiene"
-version = "0.2.28"
+version = "0.2.29"
 description = "Proof-gated cleanup of temp, scratch, test and cache residue on Linux, macOS and Windows"
 readme = "README.md"
 license = "Apache-2.0"

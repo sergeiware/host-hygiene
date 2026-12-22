@@ -19,7 +19,7 @@ from typing import Any
 
 import psutil
 
-from host_hygiene import measure, owner, policy, process, proof, state
+from host_hygiene import measure, owner, process, proof, state
 from host_hygiene.config import ClassConfig, Config, source_line
 from host_hygiene.delete import (
     QUARANTINE_DIR,
@@ -1132,8 +1132,8 @@ class AgeResidueClass:
 
     def trim_roots(self, ctx: RunContext) -> dict[str, TrimRoot] | None:
         """Each root's trim state, or None when the class or the config has no trim tier."""
-        trim_pct = ctx.config.pressure.trim_pct
-        if trim_pct is None or self.trim_floor is None:
+        pressure = ctx.config.pressure
+        if not pressure.trim_enabled or self.trim_floor is None:
             return None
         found = {}
         for name in self.klass.roots:
@@ -1143,11 +1143,11 @@ class AgeResidueClass:
             if volume is None:
                 found[name] = TrimRoot(None, "trim/no-volume")
                 continue
-            value = policy.used_pct(ctx.reading(volume))
-            if value is None:
+            entered = pressure.trim_entered(ctx.reading(volume))
+            if entered is None:
                 state = "trim/unknown-reading"
             else:
-                state = TRIM_ACTIVE if value >= trim_pct else "trim/below-trim"
+                state = TRIM_ACTIVE if entered else "trim/below-trim"
             found[name] = TrimRoot(volume, state)
         return found
 
@@ -1583,11 +1583,10 @@ class ToolCommandClass:
             volume_path = reading.path
             pressure = ctx.config.pressure
             if self.klass.target == "trim":
-                value = policy.used_pct(reading)
-                if pressure.trim_pct is None or value is None or value < pressure.trim_pct:
+                if not pressure.trim_enabled or not pressure.trim_entered(reading):
                     report.status = "skipped-not-needed"
                     return report
-                shortfall = shortfall_bytes(reading, ctx.config, pressure.trim_exit_pct)
+                shortfall = pressure.trim_shortfall(reading)
             else:
                 shortfall = shortfall_bytes(reading, ctx.config)
                 if shortfall == 0:
