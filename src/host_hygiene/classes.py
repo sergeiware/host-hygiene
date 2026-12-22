@@ -143,7 +143,7 @@ def record_exit_targets(
     entries: dict[str, os.DirEntry[str]] = {}
     waits: dict[str, float] = {}
     for klass in owners:
-        for _, entry in _top_owner_roots(klass, config):
+        for _, entry in _owner_root_entries(klass, config, deadline=scan_deadline):
             entries[entry.path] = entry
             waits[entry.path] = max(waits.get(entry.path, 0.0), klass.grace_seconds)
 
