@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -320,3 +321,48 @@ def test_given_a_listed_pid_whose_namespace_link_is_gone_then_it_has_exited(proc
     (proc.root / "777").mkdir()
 
     assert owner.liveness(_record()) is owner.Liveness.DEAD
+
+
+def test_given_a_batch_with_an_ended_pid_then_ns_find_uses_partial_output_without_per_pid_fanout(
+    proc, monkeypatch
+):
+    proc.unreadable(5150)
+    proc.unreadable(5151)
+    proc.unreadable(5152)
+    calls: list[list[str]] = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(list(argv[2:]))
+        out = (f"/proc/5150/ns/pid\0{OTHER_NS}\0/proc/5152/ns/pid\0{owner.INIT_PID_NS}\0").encode()
+        return subprocess.CompletedProcess(argv, 1, out, b"find: '/proc/5151/ns': No such file\n")
+
+    monkeypatch.setattr(proof.subprocess, "run", fake_run)
+
+    read = proof.privileged_pid_namespaces([5150, 5151, 5152])
+    assert read == {5150: OTHER_NS, 5152: owner.INIT_PID_NS}
+    assert len(calls) == 1
+    assert calls[0] == [
+        "/usr/bin/find",
+        "/proc/5150/ns",
+        "/proc/5151/ns",
+        "/proc/5152/ns",
+        *FIND_TAIL,
+    ]
+
+    calls.clear()
+    assert owner.liveness(_record(), privileged=True) is owner.Liveness.UNKNOWN
+    assert len(calls) == 1
+
+
+def test_given_multiple_foreign_owners_in_a_run_then_pid_namespaces_are_read_once(
+    proc, monkeypatch
+):
+    proc.unreadable(5150)
+    sudo = Sudo(monkeypatch, {5150: OTHER_NS})
+    ns_cache = owner.NamespaceCache()
+    first = _record(pid=200, pid_ns="pid:[4026539001]")
+    second = _record(pid=201, pid_ns="pid:[4026539002]")
+
+    assert owner.liveness(first, privileged=True, ns_cache=ns_cache) is owner.Liveness.DEAD
+    assert owner.liveness(second, privileged=True, ns_cache=ns_cache) is owner.Liveness.DEAD
+    assert len(sudo.calls) == 1

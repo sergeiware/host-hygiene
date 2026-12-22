@@ -166,3 +166,43 @@ def test_given_a_listing_that_failed_when_helped_then_the_pid_stays_unanswered(m
     monkeypatch.setattr(proof.subprocess, "run", sudo)
 
     assert proof._privileged_linux([9]) == {}
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux /proc read")
+def test_given_a_cwd_fd_batch_with_an_ended_pid_then_it_splits_in_halves_and_caps_calls(
+    monkeypatch,
+):
+    ended = 15
+    pids = list(range(10, 18))
+    calls: list[list[str]] = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(list(argv))
+        batch_pids = sorted(
+            {int(arg.split("/")[2]) for arg in argv[3:] if arg.startswith("/proc/")}
+        )
+        if ended in batch_pids:
+            return subprocess.CompletedProcess(argv, 1, b"", b"No such file\n")
+        chunks = [f"/proc/{pid}/cwd\0/work/{pid}\0".encode() for pid in batch_pids]
+        return subprocess.CompletedProcess(argv, 0, b"".join(chunks), b"")
+
+    monkeypatch.setattr(proof.subprocess, "run", fake_run)
+
+    links = proof._privileged_links(pids)
+    assert ended not in links
+    assert all(pid in links for pid in pids if pid != ended)
+    assert len(calls) <= proof.PRIVILEGED_MAX_FIND_CALLS
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux /proc read")
+def test_given_a_failing_cwd_fd_chunk_then_sudo_calls_never_exceed_the_cap(monkeypatch):
+    calls: list[list[str]] = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(list(argv))
+        return subprocess.CompletedProcess(argv, 1, b"", b"failed\n")
+
+    monkeypatch.setattr(proof.subprocess, "run", fake_run)
+
+    assert proof._privileged_links(list(range(100, 140))) == {}
+    assert len(calls) == proof.PRIVILEGED_MAX_FIND_CALLS

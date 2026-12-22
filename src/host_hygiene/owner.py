@@ -245,15 +245,29 @@ def _legacy_liveness(record: OwnerRecord, current_boot: str | None) -> Liveness:
     return Liveness.DEAD if _no_process_holds(record.start_token) else Liveness.UNKNOWN
 
 
-def _no_process_in(namespace: str, privileged: bool) -> bool:
+class NamespaceCache:
+    def __init__(self) -> None:
+        self._snapshots: dict[bool, tuple[frozenset[str], bool]] = {}
+
+    def snapshot(self, privileged: bool) -> tuple[frozenset[str], bool]:
+        cached = self._snapshots.get(privileged)
+        if cached is not None:
+            return cached
+        snap = _scan_pid_namespaces(privileged)
+        self._snapshots[privileged] = snap
+        return snap
+
+
+def _scan_pid_namespaces(privileged: bool) -> tuple[frozenset[str], bool]:
     try:
         names = os.listdir(PROC_ROOT)
     except OSError:
-        return False
+        return frozenset(), False
     pids = sorted(int(name) for name in names if name.isdigit())
     if not pids:
-        return False
-    unread = []
+        return frozenset(), False
+    seen: set[str] = set()
+    unread: list[int] = []
     for pid in pids:
         try:
             found = os.readlink(PROC_ROOT / str(pid) / "ns" / "pid")
@@ -262,29 +276,52 @@ def _no_process_in(namespace: str, privileged: bool) -> bool:
         except OSError:
             unread.append(pid)
             continue
-        if found == namespace:
-            return False
+        seen.add(found)
     if not unread:
-        return True
+        return frozenset(seen), True
     if not privileged:
-        return False
+        return frozenset(seen), False
     read = proof.privileged_pid_namespaces(unread)
-    return all(pid in read and read[pid] != namespace for pid in unread)
+    seen.update(read.values())
+    complete = all(pid in read for pid in unread)
+    return frozenset(seen), complete
+
+
+def _no_process_in(
+    namespace: str,
+    privileged: bool,
+    ns_cache: NamespaceCache | None = None,
+) -> bool:
+    seen, complete = (
+        ns_cache.snapshot(privileged) if ns_cache is not None else _scan_pid_namespaces(privileged)
+    )
+    if namespace in seen:
+        return False
+    return complete
 
 
 def _foreign_liveness(
-    record: OwnerRecord, namespace: str, current_boot: str | None, privileged: bool
+    record: OwnerRecord,
+    namespace: str,
+    current_boot: str | None,
+    privileged: bool,
+    ns_cache: NamespaceCache | None = None,
 ) -> Liveness:
     if current_boot is None or record.boot_id != current_boot:
         return Liveness.UNKNOWN
     if pid_namespace() != INIT_PID_NS or not _proc_hides_nothing():
         return Liveness.UNKNOWN
-    if not _no_process_in(namespace, privileged):
+    if not _no_process_in(namespace, privileged, ns_cache=ns_cache):
         return Liveness.UNKNOWN
     return Liveness.DEAD
 
 
-def liveness(record: OwnerRecord, *, privileged: bool = False) -> Liveness:
+def liveness(
+    record: OwnerRecord,
+    *,
+    privileged: bool = False,
+    ns_cache: NamespaceCache | None = None,
+) -> Liveness:
     current_boot = boot_id()
     if record.boot_id and current_boot and record.boot_id != current_boot:
         return Liveness.DEAD
@@ -295,7 +332,9 @@ def liveness(record: OwnerRecord, *, privileged: bool = False) -> Liveness:
         if current_ns is None:
             return Liveness.UNKNOWN
         if record.pid_ns != current_ns:
-            return _foreign_liveness(record, record.pid_ns, current_boot, privileged)
+            return _foreign_liveness(
+                record, record.pid_ns, current_boot, privileged, ns_cache=ns_cache
+            )
     found = probe(record.pid)
     if found.state is not Liveness.ALIVE:
         return found.state

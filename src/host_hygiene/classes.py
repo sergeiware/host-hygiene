@@ -142,6 +142,7 @@ def record_exit_targets(
         scan_deadline = min(scan_deadline, deadline)
     entries: dict[str, os.DirEntry[str]] = {}
     waits: dict[str, float] = {}
+    ns_cache = owner.NamespaceCache()
     for klass in owners:
         for _, entry in _top_owner_roots(klass, config):
             entries[entry.path] = entry
@@ -156,7 +157,10 @@ def record_exit_targets(
         by_path = named is not None and os.path.normcase(entry.path) == named
         if not by_path and record.pid != pid:
             continue
-        if owner.liveness(record, privileged=privileged) is not owner.Liveness.DEAD:
+        if (
+            owner.liveness(record, privileged=privileged, ns_cache=ns_cache)
+            is not owner.Liveness.DEAD
+        ):
             continue
         targets.append(entry.path)
         since = dead_since.mark(record, instant)
@@ -188,6 +192,8 @@ class RunContext:
     size_spent: float = 0.0
     size_walks: int = 1
     checkpoint: Callable[[str | None], None] | None = None
+
+    ns_cache: owner.NamespaceCache = field(default_factory=owner.NamespaceCache)
 
     def expired(self) -> bool:
         return self.deadline is not None and time.monotonic() >= self.deadline
@@ -588,7 +594,11 @@ def _owner_dead_past_grace(
     record = owner.read_record(path)
     if record is None:
         return None, refused("owner", "missing-record")
-    state = owner.liveness(record, privileged=ctx.config.package.privileged_residency_read)
+    state = owner.liveness(
+        record,
+        privileged=ctx.config.package.privileged_residency_read,
+        ns_cache=ctx.ns_cache,
+    )
     if state is owner.Liveness.ALIVE:
         return record, refused("owner", "alive")
     if state is owner.Liveness.UNKNOWN:

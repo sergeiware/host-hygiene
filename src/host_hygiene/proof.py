@@ -499,6 +499,7 @@ def _maps_linux(pid: int) -> list[str]:
 
 
 PRIVILEGED_CHUNK = 40
+PRIVILEGED_MAX_FIND_CALLS = 8
 PRIVILEGED_TIMEOUT_SECONDS = 20.0
 PRIVILEGED_PREFIX = ("sudo", "-n")
 _FIND = "/usr/bin/find"
@@ -524,18 +525,7 @@ def _privileged_run(argv: list[str]) -> tuple[bytes, bool]:
     return done.stdout, done.returncode == 0
 
 
-def _privileged_find(pids: list[int], leaves: tuple[str, ...]) -> dict[int, list[tuple[str, str]]]:
-    roots = [f"/proc/{pid}/{leaf}" for pid in pids for leaf in leaves]
-    out, clean = _privileged_run(
-        [_FIND, *roots, "-maxdepth", "1", "-type", "l", "-printf", "%p\\0%l\\0"]
-    )
-    if not clean:
-        if len(pids) == 1:
-            return {}
-        merged: dict[int, list[tuple[str, str]]] = {}
-        for pid in pids:
-            merged.update(_privileged_find([pid], leaves))
-        return merged
+def _parse_find_links(out: bytes) -> dict[int, list[tuple[str, str]]]:
     found: dict[int, list[tuple[str, str]]] = {}
     fields = out.split(b"\0")
     for raw, target in zip(fields[0::2], fields[1::2], strict=False):
@@ -545,6 +535,44 @@ def _privileged_find(pids: list[int], leaves: tuple[str, ...]) -> dict[int, list
         name = "/".join(parts[3:])
         found.setdefault(int(parts[2]), []).append((name, target.decode("utf-8", "replace")))
     return found
+
+
+def _privileged_find_once(
+    pids: list[int], leaves: tuple[str, ...]
+) -> tuple[dict[int, list[tuple[str, str]]], bool]:
+    roots = [f"/proc/{pid}/{leaf}" for pid in pids for leaf in leaves]
+    out, clean = _privileged_run(
+        [_FIND, *roots, "-maxdepth", "1", "-type", "l", "-printf", "%p\\0%l\\0"]
+    )
+    return _parse_find_links(out), clean
+
+
+def _privileged_find(
+    pids: list[int],
+    leaves: tuple[str, ...],
+    *,
+    allow_partial: bool = False,
+    max_calls: int = PRIVILEGED_MAX_FIND_CALLS,
+) -> dict[int, list[tuple[str, str]]]:
+    if not pids or max_calls <= 0:
+        return {}
+    if allow_partial:
+        found, _ = _privileged_find_once(pids, leaves)
+        return found
+    merged: dict[int, list[tuple[str, str]]] = {}
+    queue: list[list[int]] = [list(pids)]
+    calls = 0
+    while queue and calls < max_calls:
+        batch = queue.pop(0)
+        calls += 1
+        found, clean = _privileged_find_once(batch, leaves)
+        if clean:
+            merged.update(found)
+        elif len(batch) > 1:
+            mid = len(batch) // 2
+            queue.append(batch[:mid])
+            queue.append(batch[mid:])
+    return merged
 
 
 def _privileged_links(pids: list[int]) -> dict[int, list[str]]:
@@ -561,7 +589,9 @@ def _privileged_links(pids: list[int]) -> dict[int, list[str]]:
 def privileged_pid_namespaces(pids: list[int]) -> dict[int, str]:
     found: dict[int, str] = {}
     for start in range(0, len(pids), PRIVILEGED_CHUNK):
-        chunk = _privileged_find(pids[start : start + PRIVILEGED_CHUNK], ("ns",))
+        chunk = _privileged_find(
+            pids[start : start + PRIVILEGED_CHUNK], ("ns",), allow_partial=True
+        )
         for pid, links in chunk.items():
             for name, target in links:
                 if name == "ns/pid":
