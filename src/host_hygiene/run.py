@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from host_hygiene import delete, history, measure, policy, process, state
+from host_hygiene import delete, history, measure, owner, policy, process, state
 from host_hygiene import proof as _proof
 from host_hygiene.classes import (
     DEAD_SINCE_KEEP_SECONDS,
@@ -1412,7 +1412,8 @@ def _locked_pass(
         event_bound=event_bound,
         budget_deadline=budget,
     )
-    _classes(config, pass_name, ctx, result, yielded, targets)
+    with owner.namespace_cache():
+        _classes(config, pass_name, ctx, result, yielded, targets)
     if not result.targeted:
         skipped = frozenset() if yielded is None else yielded[1]
         if not (result.gate or {}).get("defer"):

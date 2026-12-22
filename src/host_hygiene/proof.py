@@ -526,9 +526,16 @@ def _privileged_run(argv: list[str]) -> tuple[bytes, bool]:
 
 
 def _parse_find_links(out: bytes) -> dict[int, list[tuple[str, str]]]:
+    if not out:
+        return {}
+    last_nul = out.rfind(b"\0")
+    if last_nul < 0:
+        return {}
+    fields = out[:last_nul].split(b"\0")
     found: dict[int, list[tuple[str, str]]] = {}
-    fields = out.split(b"\0")
-    for raw, target in zip(fields[0::2], fields[1::2], strict=False):
+    for index in range(len(fields) // 2):
+        raw = fields[2 * index]
+        target = fields[2 * index + 1]
         parts = raw.decode("utf-8", "replace").split("/")
         if len(parts) < 4 or not parts[2].isdigit():
             continue

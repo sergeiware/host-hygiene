@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import ctypes
 import json
 import os
@@ -247,15 +249,32 @@ def _legacy_liveness(record: OwnerRecord, current_boot: str | None) -> Liveness:
 
 class NamespaceCache:
     def __init__(self) -> None:
-        self._snapshots: dict[bool, tuple[frozenset[str], bool]] = {}
+        self._snapshots: dict[bool, tuple[frozenset[str], bool, float]] = {}
 
-    def snapshot(self, privileged: bool) -> tuple[frozenset[str], bool]:
+    def snapshot(self, privileged: bool) -> tuple[frozenset[str], bool, float]:
         cached = self._snapshots.get(privileged)
         if cached is not None:
             return cached
-        snap = _scan_pid_namespaces(privileged)
+        taken_at = time.time()
+        seen, complete = _scan_pid_namespaces(privileged)
+        snap = (seen, complete, taken_at)
         self._snapshots[privileged] = snap
         return snap
+
+
+_ACTIVE_NAMESPACE_CACHE: contextvars.ContextVar[NamespaceCache | None] = contextvars.ContextVar(
+    "_ACTIVE_NAMESPACE_CACHE", default=None
+)
+
+
+@contextlib.contextmanager
+def namespace_cache():
+    cache = NamespaceCache()
+    token = _ACTIVE_NAMESPACE_CACHE.set(cache)
+    try:
+        yield cache
+    finally:
+        _ACTIVE_NAMESPACE_CACHE.reset(token)
 
 
 def _scan_pid_namespaces(privileged: bool) -> tuple[frozenset[str], bool]:
@@ -290,11 +309,18 @@ def _scan_pid_namespaces(privileged: bool) -> tuple[frozenset[str], bool]:
 def _no_process_in(
     namespace: str,
     privileged: bool,
-    ns_cache: NamespaceCache | None = None,
+    *,
+    created_at: float | None = None,
 ) -> bool:
-    seen, complete = (
-        ns_cache.snapshot(privileged) if ns_cache is not None else _scan_pid_namespaces(privileged)
-    )
+    cache = _ACTIVE_NAMESPACE_CACHE.get()
+    if cache is not None:
+        seen, complete, taken_at = cache.snapshot(privileged)
+        if namespace in seen or not complete:
+            return False
+        if created_at is None or created_at >= taken_at:
+            return False
+        return True
+    seen, complete = _scan_pid_namespaces(privileged)
     if namespace in seen:
         return False
     return complete
@@ -305,23 +331,17 @@ def _foreign_liveness(
     namespace: str,
     current_boot: str | None,
     privileged: bool,
-    ns_cache: NamespaceCache | None = None,
 ) -> Liveness:
     if current_boot is None or record.boot_id != current_boot:
         return Liveness.UNKNOWN
     if pid_namespace() != INIT_PID_NS or not _proc_hides_nothing():
         return Liveness.UNKNOWN
-    if not _no_process_in(namespace, privileged, ns_cache=ns_cache):
+    if not _no_process_in(namespace, privileged, created_at=record.created_at):
         return Liveness.UNKNOWN
     return Liveness.DEAD
 
 
-def liveness(
-    record: OwnerRecord,
-    *,
-    privileged: bool = False,
-    ns_cache: NamespaceCache | None = None,
-) -> Liveness:
+def liveness(record: OwnerRecord, *, privileged: bool = False) -> Liveness:
     current_boot = boot_id()
     if record.boot_id and current_boot and record.boot_id != current_boot:
         return Liveness.DEAD
@@ -332,9 +352,7 @@ def liveness(
         if current_ns is None:
             return Liveness.UNKNOWN
         if record.pid_ns != current_ns:
-            return _foreign_liveness(
-                record, record.pid_ns, current_boot, privileged, ns_cache=ns_cache
-            )
+            return _foreign_liveness(record, record.pid_ns, current_boot, privileged)
     found = probe(record.pid)
     if found.state is not Liveness.ALIVE:
         return found.state

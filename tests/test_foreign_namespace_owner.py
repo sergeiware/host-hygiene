@@ -3,6 +3,7 @@ host, of any user, is still in that namespace; every gap in that reading stays u
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import subprocess
@@ -14,6 +15,7 @@ import pytest
 from conftest import OWNER_ROOT_PASS
 
 from host_hygiene import owner, proof, pytest_plugin
+from host_hygiene.classes import DeadSince, RunContext, _owner_dead_past_grace
 from host_hygiene.run import run_pass
 
 if not sys.platform.startswith("linux"):
@@ -359,10 +361,54 @@ def test_given_multiple_foreign_owners_in_a_run_then_pid_namespaces_are_read_onc
 ):
     proc.unreadable(5150)
     sudo = Sudo(monkeypatch, {5150: OTHER_NS})
-    ns_cache = owner.NamespaceCache()
     first = _record(pid=200, pid_ns="pid:[4026539001]")
     second = _record(pid=201, pid_ns="pid:[4026539002]")
 
-    assert owner.liveness(first, privileged=True, ns_cache=ns_cache) is owner.Liveness.DEAD
-    assert owner.liveness(second, privileged=True, ns_cache=ns_cache) is owner.Liveness.DEAD
+    with owner.namespace_cache():
+        assert owner.liveness(first, privileged=True) is owner.Liveness.DEAD
+        assert owner.liveness(second, privileged=True) is owner.Liveness.DEAD
     assert len(sudo.calls) == 1
+
+
+def test_given_a_record_written_after_the_cached_snapshot_then_owner_is_unknown_and_not_marked(
+    setup, proc, monkeypatch, tmp_path
+):
+    proc.unreadable(5150)
+    Sudo(monkeypatch, {5150: OTHER_NS})
+    earlier = _record(pid=200, pid_ns="pid:[4026539001]")
+    setup.write(OWNER_ROOT_PASS, package=PRIVILEGED)
+    cfg = setup.load()
+    klass = cfg.classes["scratch"]
+    later_dir = tmp_path / "later-owner"
+    later_dir.mkdir()
+    dead_since = DeadSince.load(tmp_path / "state")
+    ctx = RunContext(cfg, time.time(), proof.Visibility(True, 1, 1, 0), False, dead_since)
+
+    with owner.namespace_cache():
+        assert owner.liveness(earlier, privileged=True) is owner.Liveness.DEAD
+        later = dataclasses.replace(
+            _record(pid=201, pid_ns="pid:[4026539999]"),
+            created_at=time.time() + 10.0,
+        )
+        (later_dir / owner.OWNER_FILE).write_text(
+            json.dumps(later.as_json()) + "\n", encoding="utf-8"
+        )
+        _, refusal = _owner_dead_past_grace(later_dir, klass, ctx)
+        assert refusal is not None and refusal.reason == "unknown"
+        assert dead_since.marks == {}
+
+
+def test_given_cutoff_find_output_without_trailing_nul_then_truncated_target_is_dropped(
+    proc, monkeypatch
+):
+    proc.unreadable(5150)
+    proc.unreadable(5151)
+
+    def fake_run(argv, **kwargs):
+        out = f"/proc/5150/ns/pid\0{OTHER_NS}\0/proc/5151/ns/pid\0pid:[402653".encode()
+        return subprocess.CompletedProcess(argv, 1, out, b"killed\n")
+
+    monkeypatch.setattr(proof.subprocess, "run", fake_run)
+
+    assert proof.privileged_pid_namespaces([5150, 5151]) == {5150: OTHER_NS}
+    assert owner.liveness(_record(), privileged=True) is owner.Liveness.UNKNOWN
