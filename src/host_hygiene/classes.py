@@ -107,21 +107,46 @@ def record_exit(
     return record_exit_targets(config, kind=kind, pid=pid, path=path, instant=instant)[0]
 
 
+EXIT_DISCOVERY_BUDGET_S = 1.0
+
+
 def record_exit_targets(
-    config: Config, *, kind: str, pid: int | None, path: str | None, instant: float
+    config: Config,
+    *,
+    kind: str,
+    pid: int | None,
+    path: str | None,
+    instant: float,
+    deadline: float | None = None,
 ) -> tuple[float | None, list[str]]:
     owners = exit_owner_classes(config, kind)
     if not owners or (pid is None and path is None):
         return None, []
     named = None if path is None else os.path.normcase(os.path.abspath(path))
+    dead_since = DeadSince.load(config.package.state_dir)
+    privileged = config.package.privileged_residency_read
+    if named is not None and pid is None:
+        direct = Path(os.path.abspath(path))
+        record = owner.read_record(direct)
+        if (
+            record is None
+            or owner.liveness(record, privileged=privileged) is not owner.Liveness.DEAD
+        ):
+            return None, []
+        grace = max((klass.grace_seconds for klass in owners), default=0.0)
+        since = dead_since.mark(record, instant)
+        dead_since.save(instant - DEAD_SINCE_KEEP_SECONDS)
+        return since + grace, [str(direct)]
+    scan_deadline = time.monotonic() + EXIT_DISCOVERY_BUDGET_S
+    if deadline is not None:
+        scan_deadline = min(scan_deadline, deadline)
     entries: dict[str, os.DirEntry[str]] = {}
     waits: dict[str, float] = {}
     for klass in owners:
-        for _, entry in _owner_root_entries(klass, config):
+        for _, entry in _top_owner_roots(klass, config):
             entries[entry.path] = entry
             waits[entry.path] = max(waits.get(entry.path, 0.0), klass.grace_seconds)
-    dead_since = DeadSince.load(config.package.state_dir)
-    privileged = config.package.privileged_residency_read
+
     ready = None
     targets = []
     for _, entry in sorted(entries.items()):

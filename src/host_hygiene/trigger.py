@@ -455,6 +455,25 @@ def run_deferred(config: Config, *, skip: str | None = None) -> list[dict[str, A
     return results
 
 
+def _recent_fast_skip(config: Config, kind: str, now: float) -> list[dict[str, Any]] | None:
+    matching = [item.name for item in config.passes.values() if kind in item.on]
+    if not matching:
+        return None
+    skipped: list[dict[str, Any]] = []
+    for name in matching:
+        since = _recent(config, name, kind, now)
+        if since is None:
+            return None
+        gap = config.passes[name].event_min_gap_seconds
+        reason = f"last success {since:.0f}s ago, inside the {gap:.0f}s event gap"
+        skipped.append({"pass": name, "outcome": SKIPPED_RECENT, "trigger": kind, "reason": reason})
+    for row in skipped:
+        record(
+            config, PassResult(row["pass"], SKIPPED_RECENT, kind, False, now, reason=row["reason"])
+        )
+    return skipped
+
+
 def on_event(
     kind: str,
     *,
@@ -476,6 +495,13 @@ def on_event(
             if gated
             else classes.record_exit_targets(config, kind=kind, pid=pid, path=path, instant=instant)
         )
+        if (
+            not gated
+            and (pid is not None or path is not None)
+            and not targets
+            and (skipped := _recent_fast_skip(config, kind, instant)) is not None
+        ):
+            return TriggerResult("queued", kind, reason="skipped-no-targets", passes=skipped)
         result = _persist(kind, origin, events_root(config), instant, ready, targets=targets)
     except OSError as error:
         return TriggerResult("persist-failed", kind, reason=_errname(error))
