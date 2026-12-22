@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,7 @@ SUCCESS = frozenset({"completed", "partial-deferred", YIELDED})
 FAILING_RUNS = 3
 STALE_FACTOR = 2
 ROOT_SIZE_FILE_LIMIT = 20000
+STATUS_SIZE_BUDGET_S = 2.0
 
 
 def _history_root(config: Config) -> Path:
@@ -169,13 +171,19 @@ def _verdict(records: list[dict], interval: float, longest: float, now: float) -
     )
 
 
-def _tree_bytes(path: Path) -> int | None:
+def _tree_bytes(path: Path, *, deadline: float | None = None) -> int | None:
+    if deadline is not None and time.monotonic() >= deadline:
+        return None
     total = 0
     count = 0
     for directory, _subdirs, files in os.walk(path, followlinks=False):
+        if deadline is not None and time.monotonic() >= deadline:
+            return None
         for name in files:
             count += 1
             if count > ROOT_SIZE_FILE_LIMIT:
+                return None
+            if deadline is not None and (count & 0xFF) == 0 and time.monotonic() >= deadline:
                 return None
             try:
                 total += os.lstat(os.path.join(directory, name)).st_size
@@ -184,7 +192,7 @@ def _tree_bytes(path: Path) -> int | None:
     return total
 
 
-def _quarantine(config: Config) -> list[dict[str, Any]]:
+def _quarantine(config: Config, *, deadline: float | None = None) -> list[dict[str, Any]]:
     found = []
     for name, root in sorted(config.roots.items()):
         directory = Path(root.path) / QUARANTINE_DIR
@@ -198,13 +206,13 @@ def _quarantine(config: Config) -> list[dict[str, Any]]:
                     "root": name,
                     "path": str(directory),
                     "entries": len(entries),
-                    "bytes": _tree_bytes(directory),
+                    "bytes": _tree_bytes(directory, deadline=deadline),
                 }
             )
     return found
 
 
-def _owner_roots(config: Config) -> list[dict[str, Any]]:
+def _owner_roots(config: Config, *, deadline: float | None = None) -> list[dict[str, Any]]:
     privileged = config.package.privileged_residency_read
     seen = set()
     found = []
@@ -224,13 +232,19 @@ def _owner_roots(config: Config) -> list[dict[str, Any]]:
                 record = owner.read_record(Path(entry.path))
                 if record is None:
                     continue
+                if deadline is not None and time.monotonic() >= deadline:
+                    liveness_val = owner.Liveness.UNKNOWN.value
+                    size_val = None
+                else:
+                    liveness_val = owner.liveness(record, privileged=privileged).value
+                    size_val = _tree_bytes(Path(entry.path), deadline=deadline)
                 found.append(
                     {
                         "path": entry.path,
                         "label": record.label,
                         "pid": record.pid,
-                        "liveness": owner.liveness(record, privileged=privileged).value,
-                        "bytes": _tree_bytes(Path(entry.path)),
+                        "liveness": liveness_val,
+                        "bytes": size_val,
                     }
                 )
     found.sort(key=lambda r: -(r["bytes"] or 0))
@@ -302,7 +316,8 @@ def status(config: Config, now: float) -> StatusReport:
     gate = read_gate(config)
     report.gate = None if gate is None else gate.as_json()
     if gate is None or not gate.defer:
-        report.owner_roots = _owner_roots(config)
-        report.quarantine = _quarantine(config)
+        deadline = time.monotonic() + STATUS_SIZE_BUDGET_S
+        report.owner_roots = _owner_roots(config, deadline=deadline)
+        report.quarantine = _quarantine(config, deadline=deadline)
     report.chunking = _chunking(config)
     return report
