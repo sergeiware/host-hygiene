@@ -68,7 +68,7 @@ def _budget_pass(setup) -> None:
     )
 
 
-def test_given_a_class_that_outruns_its_share_when_the_pass_runs_then_later_classes_still_run(setup):
+def test_given_a_class_over_its_share_when_the_pass_runs_then_later_classes_still_run(setup):
     """A first class with a large backlog used the whole budget on every run, so the classes
     behind it never started. It now gets a share, and the next run resumes it."""
     _budget_pass(setup)
