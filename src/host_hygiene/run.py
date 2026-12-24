@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import os
@@ -1164,6 +1165,22 @@ def _record_class(result: PassResult, report: ClassReport) -> None:
         result.reason = result.reason or f"{report.name}:{report.reason}"
 
 
+@contextlib.contextmanager
+def _class_share(ctx: RunContext, *, last: bool):
+    """Give a class with others behind it half of the time left, so one backlog cannot keep
+    every later class from ever starting; unused time passes on."""
+    saved = ctx.deadline, ctx.budget_deadline
+    if not last:
+        now = time.monotonic()
+        ctx.deadline, ctx.budget_deadline = (
+            None if end is None else now + max(0.0, end - now) / 2 for end in saved
+        )
+    try:
+        yield
+    finally:
+        ctx.deadline, ctx.budget_deadline = saved
+
+
 def _classes(
     config: Config,
     pass_name: str,
@@ -1199,18 +1216,21 @@ def _classes(
             if config.classes[name].kind in OWNER_KINDS:
                 report, _ = _run_class(name, ctx, None, targets=targets)
                 _record_class(result, report)
+    held: tuple[int, str | None] | None = None
     for index in range(start, len(names)):
         name = names[index]
         if ctx.expired():
             resume = after if index == start else None
-            _hold_at(config, pass_name, cursor, result, index, resume, names[index:])
+            at, resume = held or (index, resume)
+            _hold_at(config, pass_name, cursor, result, at, resume, names[index:])
             return
         if yielded is not None and name in yielded[1]:
             result.classes.append({"class": name, "status": "skipped-busy"})
             continue
         if index > start and _gate_defers_between(config, result):
+            at, resume = held or (index, None)
             _hold_at(
-                config, pass_name, cursor, result, index, None, names[index:], "partial-deferred"
+                config, pass_name, cursor, result, at, resume, names[index:], "partial-deferred"
             )
             return
         if ctx.dry_run:
@@ -1219,31 +1239,35 @@ def _classes(
             ctx.size_walks = sized + purged
         ctx.checkpoint = (
             None
-            if result.targeted
+            if result.targeted or held
             else lambda resume, at=index: save_cursor(config, pass_name, cursor, at, resume)
         )
         try:
-            report, resume = _run_class(
-                name,
-                ctx,
-                after if index == start else None,
-                targets=targets if result.targeted else None,
-                priority_targets=targets if not result.targeted else None,
-            )
+            with _class_share(ctx, last=index + 1 == len(names)):
+                report, resume = _run_class(
+                    name,
+                    ctx,
+                    after if index == start else None,
+                    targets=targets if result.targeted else None,
+                    priority_targets=targets if not result.targeted else None,
+                )
         finally:
             ctx.checkpoint = None
         _record_class(result, report)
         if report.status == "skipped-busy" and result.outcome != "failing":
             result.outcome = "partial-deferred"
-        if report.status == IN_PROGRESS:
-            _hold_at(config, pass_name, cursor, result, index, resume, names[index + 1 :])
-            return
+        if report.status == IN_PROGRESS and held is None:
+            held = (index, resume)
+            if result.outcome != "failing":
+                result.outcome = IN_PROGRESS
+            save_cursor(config, pass_name, cursor, index, resume)
         if ctx.expired() and index + 1 < len(names):
-            _hold_at(config, pass_name, cursor, result, index + 1, None, names[index + 1 :])
+            at, resume = held or (index + 1, None)
+            _hold_at(config, pass_name, cursor, result, at, resume, names[index + 1 :])
             return
-        if not result.targeted:
+        if not result.targeted and held is None:
             save_cursor(config, pass_name, cursor, index + 1, None)
-    if not cursor.problem and not cursor.frozen:
+    if held is None and not cursor.problem and not cursor.frozen:
         state.write_json(cursor_path(config, pass_name), {})
 
 

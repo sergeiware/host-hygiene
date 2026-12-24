@@ -546,7 +546,7 @@ def test_given_the_event_deadline_passes_between_classes_then_the_record_is_neut
 
     def execute_until_the_deadline(engine, ctx):
         report = real_execute(engine, ctx)
-        time.sleep(max(0.0, ctx.deadline - time.monotonic()) + 0.01)
+        time.sleep(BUDGET + 0.01)
         return report
 
     monkeypatch.setattr(CommandClass, "execute", execute_until_the_deadline)
