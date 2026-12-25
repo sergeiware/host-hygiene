@@ -9,9 +9,11 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
@@ -70,6 +72,28 @@ class ProcessProbe:
 
 
 def boot_id() -> str | None:
+    if sys.platform == "win32":
+        # PID 4 is the Windows System process, created once per kernel boot.
+        # Unlike psutil.boot_time(), its creation time does not drift between calls.
+        try:
+            created = psutil.Process(4).create_time()
+            if created <= 0:
+                return None
+            return f"windows-system-{int(round(created * 1_000_000))}"
+        except (psutil.Error, OSError, OverflowError, ValueError):
+            return None
+    if sys.platform == "darwin":
+        try:
+            result = subprocess.run(
+                ["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"],
+                capture_output=True,
+                text=True,
+                timeout=2,
+                check=True,
+            )
+            return str(uuid.UUID(result.stdout.strip()))
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return None
     if not sys.platform.startswith("linux"):
         return None
     try:
