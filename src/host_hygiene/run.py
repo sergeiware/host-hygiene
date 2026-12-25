@@ -140,19 +140,24 @@ def _save_pressure_state(config: Config, value: dict[str, Any]) -> None:
     state.write_json(config.package.state_dir / PRESSURE_STATE_FILE, value)
 
 
-def _samples(config: Config, path: str, now: float) -> list[tuple[float, int, int]]:
-    found = []
+def _all_samples(config: Config, now: float) -> dict[str, list[tuple[float, int, int]]]:
+    by_path: dict[str, list[tuple[float, int, int]]] = {}
+    since = now - HISTORY_WINDOW_SECONDS
+    root = history_root(config)
     for name in config.passes:
-        records = history.recent(
-            mechanism(name), root=history_root(config), since=now - HISTORY_WINDOW_SECONDS
-        ).records
+        records = history.recent(mechanism(name), root=root, since=since).records
         for record in records:
+            ended = float(record["ended"])
             for volume in record.get("volumes", []):
-                if volume.get("path") == path and volume.get("status") == "ok":
-                    found.append(
-                        (float(record["ended"]), volume["bytes_used"], volume["bytes_avail"])
+                if volume.get("status") == "ok":
+                    by_path.setdefault(volume.get("path"), []).append(
+                        (ended, volume["bytes_used"], volume["bytes_avail"])
                     )
-    return found
+    return by_path
+
+
+def _samples(config: Config, path: str, now: float) -> list[tuple[float, int, int]]:
+    return _all_samples(config, now).get(path, [])
 
 
 @dataclass(frozen=True)
@@ -273,6 +278,7 @@ def _measure(config: Config, now: float) -> Measured:
         )
         if value is not None
     }
+    samples_by_path = _all_samples(config, now)
     for volume in config.volumes:
         reading = measure.read(volume.path)
         readings[volume.name] = reading
@@ -284,7 +290,7 @@ def _measure(config: Config, now: float) -> Measured:
             config.pressure.bytes_band(reading),
         )
         state[volume.name] = tier.as_json()
-        samples = _samples(config, reading.path, now)
+        samples = list(samples_by_path.get(reading.path, ()))
         if reading.status == "ok":
             samples.append((now, reading.bytes_used, reading.bytes_avail))
         ttf = policy.time_to_full_seconds(samples)
