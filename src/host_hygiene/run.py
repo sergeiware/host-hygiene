@@ -1195,9 +1195,11 @@ def _classes(
     yielded: tuple[str, frozenset[str]] | None = None,
     targets: frozenset[str] | None = None,
 ) -> None:
-    """Run the pass's classes from its cursor. With *yielded* (the running pass and the
-    classes that yield to it) every class is taken from the start, a yielding class reads
-    skipped-busy, and the cursor is left for the next full pass."""
+    """Run the pass's classes from its cursor. While one is held in progress the run wraps
+    round to the classes before the cursor, so it cannot keep them from running. With
+    *yielded* (the running pass and the classes that yield to it) every class is taken from
+    the start, a yielding class reads skipped-busy, and the cursor is left for the next full
+    pass."""
     cursor = load_cursor(config, pass_name)
     if cursor.problem:
         result.reason = f"cursor-unreadable-{cursor.problem}"
@@ -1223,24 +1225,31 @@ def _classes(
                 report, _ = _run_class(name, ctx, None, targets=targets)
                 _record_class(result, report)
     held: tuple[int, str | None] | None = None
-    for index in range(start, len(names)):
+    order = list(range(start, len(names))) + [
+        index
+        for index in range(start)
+        if not (targets and config.classes[names[index]].kind in OWNER_KINDS)
+    ]
+    for position, index in enumerate(order):
         name = names[index]
+        last = position + 1 == len(order)
+        rest = [names[i] for i in order[position + 1 :] if held is not None or i >= start]
         if ctx.expired():
             resume = after if index == start else None
             at, resume = held or (index, resume)
-            _hold_at(config, pass_name, cursor, result, at, resume, names[index:])
+            _hold_at(config, pass_name, cursor, result, at, resume, [name, *rest])
             return
         if yielded is not None and name in yielded[1]:
             result.classes.append({"class": name, "status": "skipped-busy"})
             continue
-        if index > start and _gate_defers_between(config, result):
+        if position and _gate_defers_between(config, result):
             at, resume = held or (index, None)
             _hold_at(
-                config, pass_name, cursor, result, at, resume, names[index:], "partial-deferred"
+                config, pass_name, cursor, result, at, resume, [name, *rest], "partial-deferred"
             )
             return
         if ctx.dry_run:
-            ahead = [n for n in names[index:] if n not in skip]
+            ahead = [n for n in [name, *rest] if n not in skip]
             sized = sum(config.classes[n].kind in PURGE_KINDS for n in ahead)
             ctx.size_walks = sized + purged
         ctx.checkpoint = (
@@ -1249,7 +1258,7 @@ def _classes(
             else lambda resume, at=index: save_cursor(config, pass_name, cursor, at, resume)
         )
         try:
-            with _class_share(ctx, last=index + 1 == len(names)):
+            with _class_share(ctx, last=last):
                 report, resume = _run_class(
                     name,
                     ctx,
@@ -1267,9 +1276,14 @@ def _classes(
             if result.outcome != "failing":
                 result.outcome = IN_PROGRESS
             save_cursor(config, pass_name, cursor, index, resume)
-        if ctx.expired() and index + 1 < len(names):
-            at, resume = held or (index + 1, None)
-            _hold_at(config, pass_name, cursor, result, at, resume, names[index + 1 :])
+            rest = [names[i] for i in order[position + 1 :]]
+        if held is None and index + 1 == len(names):
+            if not result.targeted:
+                save_cursor(config, pass_name, cursor, index + 1, None)
+            break
+        if ctx.expired() and not last:
+            at, resume = held or (order[position + 1], None)
+            _hold_at(config, pass_name, cursor, result, at, resume, rest)
             return
         if not result.targeted and held is None:
             save_cursor(config, pass_name, cursor, index + 1, None)

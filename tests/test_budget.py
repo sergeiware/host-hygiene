@@ -90,6 +90,50 @@ def test_given_a_class_over_its_share_when_the_pass_runs_then_later_classes_stil
     assert (_runs(setup, "slow"), _runs(setup, "later")) == (1, 2)
 
 
+def test_given_a_class_held_in_progress_when_passes_repeat_then_earlier_classes_still_run(setup):
+    """The cursor stays on a class that never finishes. The classes before it still run on
+    every pass."""
+    early = _counting(setup, "early")
+    stuck = setup.script(
+        "stuck.py",
+        f"""
+        import time
+        time.sleep({SLOW_SECONDS})
+        """,
+    )
+    setup.write(
+        f"""
+        [[class]]
+        name = "early"
+        kind = "command"
+        run = ["{_exe()}", "{early}"]
+
+        [[class]]
+        name = "stuck"
+        kind = "command"
+        run = ["{_exe()}", "{stuck}"]
+
+        [[pass]]
+        name = "fast"
+        classes = ["early", "stuck"]
+        every_seconds = 300
+        time_budget_seconds = {BUDGET_SECONDS}
+        on = ["session-end"]
+        """
+    )
+    config = setup.load()
+
+    first = run_pass(config, "fast")
+    second = run_pass(config, "fast")
+
+    assert [c["status"] for c in first.classes] == ["completed", "in-progress"]
+    assert {c["class"]: c["status"] for c in second.classes} == {
+        "stuck": "in-progress",
+        "early": "completed",
+    }
+    assert _runs(setup, "early") == 2
+
+
 def test_given_a_corrupt_cursor_when_the_pass_runs_then_it_restarts_and_records_why(setup):
     _budget_pass(setup)
     config = setup.load()
