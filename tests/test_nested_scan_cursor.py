@@ -171,7 +171,7 @@ def test_given_a_dry_run_cut_by_the_share_when_the_next_runs_then_it_resumes_whe
     setup, children, capsys, slow_reads
 ):
     _write(
-        setup, budget=3.0 * TIME_SCALE, depth=2, share=f"nested_scan_seconds = {0.3 * TIME_SCALE}"
+        setup, budget=6.0 * TIME_SCALE, depth=2, share=f"nested_scan_seconds = {0.3 * TIME_SCALE}"
     )
     top = _live_wide_root(setup, children, 30)
     leg = children.start()

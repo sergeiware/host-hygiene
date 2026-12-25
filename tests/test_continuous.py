@@ -136,13 +136,13 @@ def test_given_a_time_cut_then_the_pass_reports_progress_and_is_due_at_once(setu
     assert "deferred" not in shown.replace('"deferred": 0', "").replace('"deferred": 1', "")
     assert first.remaining >= 1
     assert health.overdue(config, item, time.time())
-    assert _runs(setup, "later") == 0
+    assert _runs(setup, "later") == 1
 
     second = run_pass(config, "fast")
 
     assert second.outcome == "completed"
     assert second.remaining == 0
-    assert _runs(setup, "later") == 1
+    assert _runs(setup, "later") == 2
     assert not health.overdue(config, item, time.time())
 
 

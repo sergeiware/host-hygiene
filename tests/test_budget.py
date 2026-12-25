@@ -68,7 +68,9 @@ def _budget_pass(setup) -> None:
     )
 
 
-def test_given_a_tiny_budget_when_it_runs_out_then_the_rest_is_deferred_and_resumed(setup):
+def test_given_a_class_over_its_share_when_the_pass_runs_then_later_classes_still_run(setup):
+    """A first class with a large backlog used the whole budget on every run, so the classes
+    behind it never started. It now gets a share, and the next run resumes it."""
     _budget_pass(setup)
     config = setup.load()
 
@@ -77,15 +79,15 @@ def test_given_a_tiny_budget_when_it_runs_out_then_the_rest_is_deferred_and_resu
     assert first.outcome == "in-progress"
     assert [(c["status"], c.get("reason", "")) for c in first.classes] == [
         ("in-progress", "pass-deadline"),
-        ("in-progress", ""),
+        ("completed", ""),
     ]
-    assert _runs(setup, "later") == 0
+    assert _runs(setup, "later") == 1
     assert cursor_path(config, "fast").exists()
 
     second = run_pass(config, "fast")
 
     assert second.outcome == "completed"
-    assert (_runs(setup, "slow"), _runs(setup, "later")) == (1, 1)
+    assert (_runs(setup, "slow"), _runs(setup, "later")) == (1, 2)
 
 
 def test_given_a_corrupt_cursor_when_the_pass_runs_then_it_restarts_and_records_why(setup):
