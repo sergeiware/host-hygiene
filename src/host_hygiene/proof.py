@@ -12,6 +12,7 @@ import time
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
+from itertools import repeat
 from pathlib import Path
 from typing import Literal
 
@@ -424,6 +425,22 @@ def _inside(path: str, root: str) -> bool:
     if sys.platform == "win32":
         path, root = os.path.normcase(path), os.path.normcase(root)
     return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def _holders(views: tuple[_ProcessView, ...], root: str) -> tuple[int, ...]:
+    """The pids of *views* with a path at or under *root*.
+
+    A snapshot holds tens of thousands of paths and is matched once per candidate, so the
+    prefix is built once and the scan runs in C.
+    """
+    if sys.platform == "win32":
+        return tuple(view.pid for view in views if any(_inside(p, root) for p in view.paths))
+    prefix = root.rstrip(os.sep) + os.sep
+    return tuple(
+        view.pid
+        for view in views
+        if root in view.paths or any(map(str.startswith, view.paths, repeat(prefix)))
+    )
 
 
 def _real(path: Path) -> str:
@@ -889,7 +906,7 @@ class ResidencySnapshot:
 
     def residents(self, path: Path) -> ResidencyResult:
         root = _real(path)
-        pids = tuple(view.pid for view in self.views if any(_inside(p, root) for p in view.paths))
+        pids = _holders(self.views, root)
         if sys.platform == "win32":
             held = _restart_manager_holders(path)
             if held is None:
