@@ -30,6 +30,22 @@ def _config(args: argparse.Namespace) -> Config:
     return load(args.config, profile=args.profile)
 
 
+def _config_for_installed(args: argparse.Namespace) -> Config:
+    base = _config(args)
+    if args.profile is not None:
+        return base
+    found = state.scheduler_record(base.package.state_dir)
+    if not isinstance(found.value, dict):
+        return base
+    installed = found.value.get("profile")
+    if not isinstance(installed, str) or not installed:
+        return base
+    try:
+        return load(args.config, profile=installed)
+    except ConfigError:
+        return base
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     config = _config(args)
     if args.pass_name not in config.passes:
@@ -222,7 +238,11 @@ def _remove_every_mechanism(config: Config) -> int:
 
 
 def _cmd_schedule(args: argparse.Namespace) -> int:
-    config = _config(args)
+    config = (
+        _config_for_installed(args)
+        if args.action in ("status", "kick", "remove")
+        else _config(args)
+    )
     if args.pass_name is not None and args.pass_name not in config.passes:
         print(f"host-hygiene: unknown pass {args.pass_name!r}", file=sys.stderr)
         return EXIT_USAGE
@@ -270,7 +290,7 @@ def _cmd_schedule(args: argparse.Namespace) -> int:
 
 
 def _cmd_status(args: argparse.Namespace) -> int:
-    config = _config(args)
+    config = _config_for_installed(args)
     report = health.status(config, time.time())
     if args.json:
         _print(report.as_json())

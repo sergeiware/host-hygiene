@@ -460,3 +460,69 @@ def test_given_quarantine_leftovers_then_status_reports_their_count_and_bytes(se
     assert value["quarantine"] == [
         {"root": "tmp", "path": str(quarantine), "entries": 2, "bytes": 15}
     ]
+
+
+def test_given_installed_profile_when_status_omits_profile_then_removed_passes_excluded(
+    setup, capsys, monkeypatch
+):
+    from host_hygiene.config import current_platform
+
+    setup.write(
+        OWNER_ROOT_PASS
+        + f"""
+        [[pass]]
+        name = "guard"
+        classes = ["scratch"]
+        every_seconds = 60
+
+        [profile.example-host]
+        platform = "{current_platform()}"
+        remove_passes = ["guard"]
+        reason = "guard is disabled on this host"
+        """
+    )
+
+    monkeypatch.setattr(api, "install", lambda _config: {"state": "installed", "exit_code": 0})
+    code, _, _ = run_cli(
+        capsys,
+        "schedule",
+        "install",
+        "--config",
+        str(setup.file),
+        "--profile",
+        "example-host",
+    )
+    assert code == 0
+    _history(setup, ("completed", 10))
+
+    status_code, value = _status(setup, capsys)
+    assert status_code == 0
+    assert value["ok"] is True
+    assert [row["pass"] for row in value["passes"]] == ["fast"]
+
+    seen_passes: list[list[str]] = []
+
+    def fake_schedule_status(config):
+        seen_passes.append(list(config.passes))
+        return {"state": "scheduled", "exit_code": 0, "passes": list(config.passes)}
+
+    monkeypatch.setattr(api, "status", fake_schedule_status)
+    sched_code, out, _ = run_cli(capsys, "schedule", "status", "--config", str(setup.file))
+    assert sched_code == 0
+    assert seen_passes == [["fast"]]
+    assert json.loads(out)["passes"] == ["fast"]
+
+
+def test_given_an_unknown_installed_profile_when_status_omits_profile_then_it_falls_back_to_base(
+    setup, capsys
+):
+    setup.write(OWNER_ROOT_PASS)
+    setup.state.mkdir(parents=True, exist_ok=True)
+    (setup.state / "scheduler.json").write_text(
+        json.dumps({"backend": "native", "installed_at": 10.0, "profile": "removed-host"})
+    )
+    _history(setup, ("completed", 10))
+
+    status_code, value = _status(setup, capsys)
+    assert status_code == 0
+    assert [row["pass"] for row in value["passes"]] == ["fast"]
