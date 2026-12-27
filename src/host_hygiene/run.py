@@ -470,6 +470,8 @@ def _walk_window(
             continue
         report.record(Outcome(str(found.path), proof, "kept"))
         done.add(str(found.path))
+        if isinstance(engine, OwnerRootClass) and not ctx.dry_run:
+            _clear_chunk_progress(ctx, engine.name, str(found.path))
         if (
             candidate is not None
             and report.over_budget is not None
@@ -581,6 +583,17 @@ def _bound_group(
         members.append(bound)
     proof = chunks.prove(members, ctx, snapshot=ctx.snapshot())
     return members, under_visibility(proof, ctx.visibility)
+
+
+def _clear_chunk_progress(ctx: RunContext, name: str, root_path: str) -> None:
+    path = chunk_progress_path(ctx.config, name)
+    found = state.read_json(path).value
+    if not isinstance(found, dict) or root_path not in found:
+        return
+    progress = {
+        key: value for key, value in found.items() if key != root_path and os.path.lexists(key)
+    }
+    state.write_json(path, progress)
 
 
 def _save_chunk_progress(ctx: RunContext, name: str, rows: list[dict[str, Any]]) -> None:

@@ -141,6 +141,21 @@ class StatusReport:
         }
 
 
+def _made_progress(record: dict) -> bool:
+    for row in record.get("classes") or ():
+        if (
+            int(row.get("reclaimed") or 0) > 0
+            or int(row.get("quarantined") or 0) > 0
+            or int(row.get("purged") or 0) > 0
+            or int(row.get("bytes_freed") or 0) > 0
+        ):
+            return True
+        for chunk in row.get("chunked") or ():
+            if int(chunk.get("chunks_reclaimed") or 0) > 0:
+                return True
+    return False
+
+
 def _verdict(records: list[dict], interval: float, longest: float, now: float) -> PassStatus:
     ran = _counted(records)
     successes = [float(r["ended"]) for r in ran if r.get("outcome") in SUCCESS]
@@ -150,7 +165,12 @@ def _verdict(records: list[dict], interval: float, longest: float, now: float) -
         for r in records
         if r.get("outcome") == SKIPPED_GATE and r.get("targeted") is not True
     ]
-    fresh = max([*successes, *gated], default=None)
+    progressed = [
+        float(r["ended"])
+        for r in records
+        if r.get("outcome") == IN_PROGRESS and r.get("targeted") is not True and _made_progress(r)
+    ]
+    fresh = max([*successes, *gated, *progressed], default=None)
     last = records[-1] if records else None
     recent = ran[-FAILING_RUNS:]
     if len(recent) == FAILING_RUNS and all(r.get("outcome") == "failing" for r in recent):

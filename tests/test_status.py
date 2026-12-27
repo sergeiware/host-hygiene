@@ -98,6 +98,137 @@ def test_given_a_success_past_twice_the_interval_but_within_the_run_allowance_th
     assert code == 0
 
 
+def test_given_an_in_progress_run_that_made_progress_then_status_is_fresh(setup, capsys):
+    setup.write(OWNER_ROOT_PASS)
+    root = setup.state / "history"
+    root.mkdir(parents=True, exist_ok=True)
+    now = time.time()
+    records = [
+        {
+            "schema": history.SCHEMA,
+            "mechanism": "pass-fast",
+            "outcome": "completed",
+            "started": now - 10_000,
+            "ended": now - 10_000,
+        },
+        {
+            "schema": history.SCHEMA,
+            "mechanism": "pass-fast",
+            "outcome": "in-progress",
+            "started": now - 30,
+            "ended": now - 10,
+            "classes": [
+                {
+                    "class": "session-scratch",
+                    "reclaimed": 3,
+                    "chunked": [
+                        {
+                            "path": "/tmp/hh-session-big",
+                            "chunks_reclaimed": 3,
+                            "chunks_kept": 0,
+                        }
+                    ],
+                }
+            ],
+        },
+    ]
+    (root / "pass-fast.jsonl").write_text("\n".join(json.dumps(r) for r in records) + "\n")
+
+    code, value = _status(setup, capsys)
+
+    assert code == 0
+    assert _pass(value)["verdict"] == "fresh"
+    assert _pass(value)["healthy"] is True
+
+
+def test_given_an_in_progress_run_with_no_progress_then_status_is_still_stale(setup, capsys):
+    setup.write(OWNER_ROOT_PASS)
+    root = setup.state / "history"
+    root.mkdir(parents=True, exist_ok=True)
+    now = time.time()
+    records = [
+        {
+            "schema": history.SCHEMA,
+            "mechanism": "pass-fast",
+            "outcome": "completed",
+            "started": now - 10_000,
+            "ended": now - 10_000,
+        },
+        {
+            "schema": history.SCHEMA,
+            "mechanism": "pass-fast",
+            "outcome": "in-progress",
+            "started": now - 30,
+            "ended": now - 10,
+            "classes": [
+                {
+                    "class": "session-scratch",
+                    "reclaimed": 0,
+                    "quarantined": 0,
+                    "purged": 0,
+                    "bytes_freed": 0,
+                    "chunked": [
+                        {
+                            "path": "/tmp/hh-session-stuck",
+                            "chunks_reclaimed": 0,
+                            "chunks_kept": 5,
+                        }
+                    ],
+                }
+            ],
+        },
+    ]
+    (root / "pass-fast.jsonl").write_text("\n".join(json.dumps(r) for r in records) + "\n")
+
+    code, value = _status(setup, capsys)
+
+    assert code == 1
+    assert _pass(value)["verdict"] == "stale"
+    assert _pass(value)["healthy"] is False
+
+
+def test_given_unreadable_dir_in_dead_owner_root_then_pass_completes_and_clears_chunking(
+    setup, capsys
+):
+    import os
+    import sys
+
+    if sys.platform == "win32" or os.geteuid() == 0:
+        pytest.skip("POSIX EACCES requires non-root user")
+    setup.write(OWNER_ROOT_PASS)
+    victim = setup.root / "hh-session-sealed"
+    sealed = victim / "quarantine" / "0"
+    sealed.mkdir(parents=True)
+    (sealed / "file.txt").write_text("x")
+    (victim / ".host-hygiene-owner.json").write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "pid": 999_999_999,
+                "start_ticks": 1,
+                "label": "session",
+                "created_at": time.time() - 7200,
+            }
+        )
+    )
+    progress_dir = setup.state / "chunk-progress"
+    progress_dir.mkdir(parents=True, exist_ok=True)
+    (progress_dir / "scratch.json").write_text(
+        json.dumps(
+            {str(victim): {"chunks_reclaimed": 2, "chunks_kept": 0, "at": time.time() - 3600}}
+        )
+    )
+    os.chmod(sealed, 0o000)
+    try:
+        code, result = cli_json(capsys, "run", "--pass", "fast", "--config", str(setup.file))
+        assert code == 0
+        assert result["outcome"] == "completed"
+        _, status = _status(setup, capsys)
+        assert all(row["path"] != str(victim) for row in status["chunking"])
+    finally:
+        os.chmod(sealed, 0o700)
+
+
 def test_given_a_success_past_twice_the_interval_plus_the_run_allowance_then_it_is_stale(
     setup, capsys
 ):
