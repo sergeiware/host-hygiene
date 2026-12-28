@@ -1,4 +1,4 @@
-"""Enno module interface adapter for host-hygiene (AIH-gaj01m)."""
+"""Plasmon module interface adapter for host-hygiene (AIH-gaj01m)."""
 
 from __future__ import annotations
 
@@ -34,4 +34,4 @@ def get_api() -> HostHygieneModuleApi:
 
 
 def get_manifest_path() -> Path:
-    return Path(__file__).resolve().parents[2] / "enno.module.toml"
+    return Path(__file__).resolve().parents[2] / "plasmon.module.toml"
