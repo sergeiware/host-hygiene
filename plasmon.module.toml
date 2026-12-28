@@ -22,7 +22,7 @@ tools = []
 [interfaces.api]
 kind = "python-protocol"
 api_version = "1.0.0"
-entrypoint = "host_hygiene.enno_module:get_api"
+entrypoint = "host_hygiene.plasmon_module:get_api"
 
 [interfaces.schemas]
 schema_dialect = "https://json-schema.org/draft/2020-12/schema"
