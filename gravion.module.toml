@@ -1,13 +1,19 @@
-schema_version = "1.0"
+schema_version = "1.1"
 name = "host-hygiene"
-version = "0.2.29"
+version = "0.2.31"
 description = "Proof-gated cleanup of temp, scratch, test and cache residue on Linux, macOS and Windows"
 owned_packages = ["host_hygiene"]
+supported_os = ["linux", "macos", "windows"]
+
+[health]
+command = ["host-hygiene", "--version"]
+timeout_seconds = 10
 
 [interfaces.cli]
 command = "host-hygiene"
 verbs = ["run", "event", "scratch-root", "health", "status"]
 supports_json = true
+version_flag = "--version"
 
 [interfaces.cli.exit_codes]
 0 = "ok"
@@ -22,7 +28,7 @@ tools = []
 [interfaces.api]
 kind = "python-protocol"
 api_version = "1.0.0"
-entrypoint = "host_hygiene.plasmon_module:get_api"
+entrypoint = "host_hygiene.gravion_module:get_api"
 
 [interfaces.schemas]
 schema_dialect = "https://json-schema.org/draft/2020-12/schema"

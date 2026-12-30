@@ -1,4 +1,4 @@
-"""Plasmon module interface adapter for host-hygiene (AIH-gaj01m)."""
+"""Gravion module interface adapter for host-hygiene."""
 
 from __future__ import annotations
 
@@ -33,5 +33,8 @@ def get_api() -> HostHygieneModuleApi:
     return _HostHygieneApiImpl()
 
 
-def get_manifest_path() -> Path:
-    return Path(__file__).resolve().parents[2] / "plasmon.module.toml"
+def get_manifest() -> Path:
+    packaged = Path(__file__).resolve().parent / "gravion.module.toml"
+    if packaged.is_file():
+        return packaged
+    return Path(__file__).resolve().parents[2] / "gravion.module.toml"
