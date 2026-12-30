@@ -487,6 +487,27 @@ def test_given_a_broker_killed_by_the_event_cap_then_the_class_is_deferred_and_n
     assert health.last_success(config, "fast") is None
 
 
+def test_given_a_broker_own_timeout_then_class_and_health_streak_turn_failing(
+    setup, children, capsys, monkeypatch
+):
+    monkeypatch.setattr(run.process, "signal_route", lambda platform=None: "broker")
+    monkeypatch.setattr(run.process, "BROKER_TIMEOUT_SECONDS", 0.15 * TIME_SCALE)
+    leftover = _broker_config(setup, children)
+    _sleep_for(setup, "broker", 1.5 * TIME_SCALE)
+    config = setup.load()
+
+    for kind in ("scheduled", "hook-due", "scheduled"):
+        result = run.run_pass(config, "fast", trigger=kind)
+        row = _class(result.as_json(), "leftovers")
+        assert row["status"] == "failing"
+        assert row["reason"] == "signal/timeout"
+        assert row["refused"] == {"signal/timeout": 1}
+        assert result.outcome == "failing"
+        assert alive(leftover)
+
+    assert _status(setup, capsys)["verdict"] == "failing"
+
+
 def test_given_no_time_left_for_the_broker_then_it_is_not_started_and_the_record_is_neutral(
     setup, children, monkeypatch
 ):
