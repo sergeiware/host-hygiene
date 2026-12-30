@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "host-hygiene"
-version = "0.2.30"
+version = "0.2.31"
 description = "Proof-gated cleanup of temp, scratch, test and cache residue on Linux, macOS and Windows"
 readme = "README.md"
 license = "Apache-2.0"
@@ -25,14 +25,17 @@ host-hygiene = "host_hygiene.cli:main"
 [project.entry-points.pytest11]
 host_hygiene = "host_hygiene.pytest_plugin"
 
-[project.entry-points."plasmon.modules"]
-host-hygiene = "host_hygiene.plasmon_module:get_manifest_path"
+[project.entry-points."gravion.modules"]
+host-hygiene = "host_hygiene.gravion_module:get_manifest"
 
 [dependency-groups]
 dev = ["pytest>=8", "pytest-xdist>=3", "ruff>=0.8"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/host_hygiene"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"gravion.module.toml" = "host_hygiene/gravion.module.toml"
 
 [tool.ruff]
 line-length = 100
