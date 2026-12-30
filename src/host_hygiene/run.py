@@ -1055,9 +1055,14 @@ def _process_class(
             broker=ctx.config.package.signal_broker,
             broker_timeout=budget[0],
         )
-        if budget[1] and _broker_timed_out(outcome):
-            _cut(ctx, report, outcome.target, outcome.proof, len(found_all) - position)
-            return
+        if _broker_timed_out(outcome):
+            if budget[1]:
+                _cut(ctx, report, outcome.target, outcome.proof, len(found_all) - position)
+                return
+            report.record(outcome)
+            report.status = "failing"
+            report.reason = f"{outcome.proof.stage}/{outcome.proof.reason}"
+            continue
         if outcome.reclaimed:
             ctx.processes_changed()
         report.record(outcome)
